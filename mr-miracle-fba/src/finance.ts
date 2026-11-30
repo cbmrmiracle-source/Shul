@@ -175,15 +175,19 @@ export async function financeTick(S: Store): Promise<string | false> {
   const today = S.salesToday();
   // only days stored by this sync count (deferred_n=2); anything else is redone
   const have = new Map(S.all(`SELECT day, fetched_at, tx FROM fin_days WHERE day >= ? AND (deferred_n=2 OR tx < 0)`, cfg.start).map((r) => [r.day, r]));
-  const todo: string[] = [];
+  const todo: string[] = [], fresh: string[] = [];
   for (let d = today; d >= cfg.start; d = addDays(d, -1)) {
     const row = have.get(d), f = row?.fetched_at;
     const age = f ? Date.now() - f : Infinity;
     if (row && row.tx < 0) { if (age > 3600_000) todo.push(d); continue; } // failed: retry after an hour
     const recent = d >= addDays(today, -7);
     // today every hour, the last week every 6 hours (Amazon keeps releasing deferred money), older days once (+ refresh after 3 days)
-    if (!f || (d === today && age > 3600_000) || (recent && age > 6 * 3600_000) || (d >= addDays(today, -30) && f < dayStart(addDays(d, 3)))) todo.push(d);
+    const settled = dayStart(addDays(d, 3)); // Amazon finishes posting a day's money within a few days
+    if (!f) fresh.push(d);
+    else if ((d === today && age > 3600_000) || (recent && age > 6 * 3600_000) || (d >= addDays(today, -30) && f < settled && Date.now() > settled)) todo.push(d);
   }
+  // today first, then days never loaded (newest first), then refreshes of recent days
+  if (todo[0] === today) todo.splice(0, 1, today, ...fresh); else todo.unshift(...fresh);
   const part = S.setting("fin_partial", null);
   if (part && todo.includes(part.day)) { todo.splice(todo.indexOf(part.day), 1); todo.unshift(part.day); }
   if (!todo.length) return "up to date";
