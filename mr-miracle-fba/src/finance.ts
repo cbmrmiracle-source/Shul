@@ -154,7 +154,7 @@ async function syncDay(S: Store, day: string, maxCalls: number): Promise<{ done:
       const [sku, cat] = k.split("\u0001");
       S.run(`INSERT INTO fin_daily (day, sku, cat, amount, qty, n) VALUES (?,?,?,?,?,?)`, day, sku, cat, r4(v.amount), v.qty, v.n);
     }
-    S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,?,0,0)`, day, Date.now(), events);
+    S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,?,0,2)`, day, Date.now(), events); // deferred_n=2: written by the v0 sync
     S.setSetting("fin_partial", null);
   });
   return { done: true, calls };
@@ -167,7 +167,8 @@ export async function financeTick(S: Store): Promise<string | false> {
   }
   const cfg = { start: FIN_START, ...S.setting("fin_sync", {}) };
   const today = S.salesToday();
-  const have = new Map(S.all(`SELECT day, fetched_at, tx FROM fin_days WHERE day >= ?`, cfg.start).map((r) => [r.day, r]));
+  // only days stored by this sync count (deferred_n=2); anything else is redone
+  const have = new Map(S.all(`SELECT day, fetched_at, tx FROM fin_days WHERE day >= ? AND (deferred_n=2 OR tx < 0)`, cfg.start).map((r) => [r.day, r]));
   const todo: string[] = [];
   for (let d = today; d >= cfg.start; d = addDays(d, -1)) {
     const row = have.get(d), f = row?.fetched_at;
@@ -194,7 +195,7 @@ export async function financeTick(S: Store): Promise<string | false> {
       if (e instanceof RateLimited) break;
       if (/CPU time/i.test(e.message)) { console.error("finance", d, "CPU limit — stopping this run"); S.setSetting("fin_calls_per_run", Math.max(8, Math.floor((perRun - budget) / 2) || 8)); break; }
       S.log("finance", `${d}: ${e.message}`); console.error("finance", d, e.message);
-      S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,-1,0,0)`, d, Date.now());
+      S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,-1,0,2)`, d, Date.now());
     }
   }
   S.setSetting("fin_progress", { remaining: todo.length - done, at: Date.now() });
@@ -491,7 +492,7 @@ export function pnl(S: Store, from: string, to: string, group: string) {
   finish(tot);
   const periods = [...per].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([k, v]) => ({ period: k, ...finish(v) }));
   const skus = [...bySku.values()].map((o) => { finish(o); const t = titles.get(o.sku) || {}; return { ...o, title: t.title || "", asin: t.asin || "", image: t.image || null }; });
-  const syncedDays = S.all(`SELECT day, deferred, deferred_n FROM fin_days WHERE day >= ? AND day <= ? AND tx >= 0`, from, to);
+  const syncedDays = S.all(`SELECT day, deferred, deferred_n FROM fin_days WHERE day >= ? AND day <= ? AND tx >= 0 AND deferred_n=2`, from, to);
   const span = Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS) + 1;
   return {
     from, to, group, totals: tot, periods, skus, expenseCats: [...expCats].map(([category, amount]) => ({ category, amount: round2(amount) })).sort((a, b) => a.amount - b.amount),
