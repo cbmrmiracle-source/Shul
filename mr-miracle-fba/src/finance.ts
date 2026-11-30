@@ -129,13 +129,18 @@ async function syncDay(S: Store, day: string, maxCalls: number): Promise<{ done:
   const agg: Agg = new Map(part && part.day === day ? part.agg : []);
   let token: string | undefined = part && part.day === day ? part.token : undefined, calls = 0, events = part && part.day === day ? part.events : 0;
   const size = Number(S.setting("fin_page_size", 12)) || 12;
-  do {
+  let more = true;
+  while (more) {
     if (calls >= maxCalls) { S.setSetting("fin_partial", { day, token, agg: [...agg], events }); return { done: false, calls }; }
     const q: Record<string, string | number> = token ? { NextToken: token } : { PostedAfter: new Date(start).toISOString(), PostedBefore: new Date(end).toISOString(), MaxResultsPerPage: size };
     let b: any;
     try { b = await S.amz.ok("GET", "/finances/v0/financialEvents", q); }
     catch (e: any) {
-      if (/NextToken|expired|invalid/i.test(e.message) && token) { S.setSetting("fin_partial", null); throw new Error(`page token expired for ${day}, will redo the day`); }
+      if (/next ?token|TTL|expired|invalid/i.test(e.message) && token) {
+        // the saved page token ran out between runs: start this day again from the first page
+        S.setSetting("fin_partial", null); agg.clear(); events = 0; token = undefined; calls++;
+        continue;
+      }
       throw e;
     }
     calls++;
@@ -145,8 +150,9 @@ async function syncDay(S: Store, day: string, maxCalls: number): Promise<{ done:
     for (const v of Object.values(fe)) if (Array.isArray(v)) events += v.length;
     flattenV0(fe, agg);
     token = p.NextToken || undefined;
+    more = !!token;
     if (token) await new Promise((r) => setTimeout(r, 2050)); // 0.5 requests / second
-  } while (token);
+  }
   S.ctx.storage.transactionSync(() => {
     S.run(`DELETE FROM fin_daily WHERE day=?`, day);
     for (const [k, v] of agg) {
