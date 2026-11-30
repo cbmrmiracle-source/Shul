@@ -234,7 +234,6 @@ export class Store extends DurableObject {
       return `${asins.length} ASINs queued`;
     }, 0.97);
 
-    await this.task("finance", 5 * MIN, () => financeTick(this), 0.8);
     await this.task("fifo_costs", 24 * HOUR, async () => `${applyFifoAvgCost(this)} product costs updated`, 0.8);
     await this.task("fba_shipments", 2 * HOUR, async () => (await syncShipments(this)) ? "synced" : false, 0.9);
     await this.task("ship_target", 5 * MIN, async () => { await runTargeting(this); return ""; }, 0.97);
@@ -243,6 +242,7 @@ export class Store extends DurableObject {
     await processImageJobs(this);
     await this.maybeSendSellerAlerts();
     await maybeSendFeeEmail(this);
+    await this.task("finance", 5 * MIN, () => financeTick(this), 0.8); // last: it may use the rest of the minute's Amazon calls
     if (this.due("cleanup", 24 * HOUR)) this.cleanup();
 
     return !!(this.offerQueue.size || this.one(`SELECT 1 x FROM price_queue WHERE status='pending' LIMIT 1`)

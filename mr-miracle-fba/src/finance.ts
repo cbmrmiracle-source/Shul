@@ -58,28 +58,94 @@ export function flattenTx(tx: any, agg: Agg) {
   else addAgg(agg, String(ctx.sku || ""), `${type}|${desc || "Total"}|`, Number(tx.totalAmount?.currencyAmount || 0));
 }
 
-/** Pulls and stores one day. Returns false when Amazon throttled (try again later). */
+// ---- Finances v0 (listFinancialEvents): page size can be set, so every response stays small ----
+const money0 = (x: any) => Number(x?.CurrencyAmount ?? 0) || 0;
+const ITEM_LISTS: [string, string, string][] = [
+  ["ItemChargeList", "ChargeType", "ChargeAmount"], ["ItemChargeAdjustmentList", "ChargeType", "ChargeAmount"],
+  ["ItemFeeList", "FeeType", "FeeAmount"], ["ItemFeeAdjustmentList", "FeeType", "FeeAmount"],
+  ["PromotionList", "PromotionType", "PromotionAmount"], ["PromotionAdjustmentList", "PromotionType", "PromotionAmount"],
+];
+const ORDER_LISTS: [string, string, string][] = [
+  ["OrderChargeList", "ChargeType", "ChargeAmount"], ["OrderChargeAdjustmentList", "ChargeType", "ChargeAmount"],
+  ["ShipmentFeeList", "FeeType", "FeeAmount"], ["ShipmentFeeAdjustmentList", "FeeType", "FeeAmount"],
+  ["OrderFeeList", "FeeType", "FeeAmount"], ["OrderFeeAdjustmentList", "FeeType", "FeeAmount"], ["DirectPaymentList", "DirectPaymentType", "DirectPaymentAmount"],
+];
+const container = (list: string) => /Charge/.test(list) ? "ItemCharge" : /Fee/.test(list) ? "ItemFee" : /Promotion/.test(list) ? "Promotion" : "Other";
+
+/** One v0 FinancialEvents page → (sku, category, amount) sums. Categories: "<EventType>|<kind>|<name>". */
+export function flattenV0(fe: any, agg: Agg) {
+  for (const [listKey, events] of Object.entries(fe || {})) {
+    if (!Array.isArray(events) || !events.length) continue;
+    const T = listKey.replace(/EventList$/, "");
+    for (const ev of events as any[]) {
+      if (/^(Shipment|Refund|GuaranteeClaim|Chargeback)$/.test(T)) {
+        const items = ev.ShipmentItemList || ev.ShipmentItemAdjustmentList || [];
+        for (const it of items) {
+          const sku = String(it.SellerSKU || "");
+          const q = Math.abs(Number(it.QuantityShipped ?? it.Quantity ?? 0) || 0);
+          if (q) addAgg(agg, sku, `${T}|_units|`, 0, q);
+          for (const [lk, tk, ak] of ITEM_LISTS) for (const x of it[lk] || []) { const v = money0(x[ak]); if (v) addAgg(agg, sku, `${T}|${container(lk)}|${x[tk] || "Other"}`, v); }
+          for (const tw of it.ItemTaxWithheldList || []) for (const x of tw.TaxesWithheld || []) { const v = money0(x.ChargeAmount); if (v) addAgg(agg, sku, `${T}|TaxWithheld|${x.ChargeType || "Tax"}`, v); }
+        }
+        for (const [lk, tk, ak] of ORDER_LISTS) for (const x of ev[lk] || []) { const v = money0(x[ak]); if (v) addAgg(agg, "", `${T}|${container(lk)}|${x[tk] || "Other"}`, v); }
+      } else if (T === "ServiceFee") {
+        const sku = String(ev.SellerSKU || "");
+        for (const x of ev.FeeList || []) { const v = money0(x.FeeAmount); if (v) addAgg(agg, sku, `ServiceFee|${x.FeeType || "Fee"}|${ev.FeeReason || ""}`.slice(0, 160), v); }
+      } else if (T === "Adjustment") {
+        const items = ev.AdjustmentItemList || [];
+        const skus = [...new Set(items.map((i: any) => i.SellerSKU).filter(Boolean))];
+        if (skus.length > 1) for (const i of items) addAgg(agg, String(i.SellerSKU || ""), `Adjustment|${ev.AdjustmentType || "Adjustment"}|`, money0(i.TotalAmount));
+        else addAgg(agg, String(skus[0] || ""), `Adjustment|${ev.AdjustmentType || "Adjustment"}|`, money0(ev.AdjustmentAmount));
+      } else if (T === "ProductAdsPayment") {
+        addAgg(agg, "", `ProductAdsPayment|${ev.transactionType || "Charge"}|`, money0(ev.baseValue));
+        if (money0(ev.taxValue)) addAgg(agg, "", `ProductAdsPayment|Tax|`, money0(ev.taxValue));
+      } else if (T === "RemovalShipment" || T === "RemovalShipmentAdjustment") {
+        for (const i of ev.RemovalShipmentItemList || ev.RemovalShipmentItemAdjustmentList || []) {
+          const sku = String(i.SellerSKU || "");
+          if (money0(i.Revenue || i.RevenueAdjustment)) addAgg(agg, sku, `${T}|Revenue|`, money0(i.Revenue || i.RevenueAdjustment));
+          if (money0(i.FeeAmount)) addAgg(agg, sku, `${T}|RemovalFee|`, money0(i.FeeAmount));
+          if (money0(i.TaxAmount || i.TaxAmountAdjustment)) addAgg(agg, sku, `${T}|Tax|`, money0(i.TaxAmount || i.TaxAmountAdjustment));
+        }
+      } else {
+        // everything else (coupons, deals, Vine, liquidations, SAFE-T, retrocharges, debt recovery, capacity, imaging…):
+        // record each top-level amount under its own name, plus fee/charge lists inside the event
+        let any = false;
+        for (const [k, v] of Object.entries(ev)) {
+          if (v && typeof v === "object" && !Array.isArray(v) && "CurrencyAmount" in (v as any) && !/^Total|PerUnit|Balance/i.test(k)) { addAgg(agg, String(ev.SellerSKU || ev.SKU || ""), `${T}|${k}|${ev.FeeReason || ev.Reason || ev.TransactionType || ev.DealDescription || ""}`.slice(0, 160), money0(v)); any = true; }
+        }
+        for (const k of ["FeeList", "ChargeList", "ChargeComponents"]) for (const x of ev[k] || []) { const v = money0(x.FeeAmount || x.ChargeAmount); if (v) { addAgg(agg, String(ev.SellerSKU || ""), `${T}|${x.FeeType || x.ChargeType || k}|`, v); any = true; } }
+        for (const k of ["FeeComponent", "ChargeComponent"]) { const x = ev[k]; const v = money0(x?.FeeAmount || x?.ChargeAmount); if (v) { addAgg(agg, String(ev.SellerSKU || ""), `${T}|${x.FeeType || x.ChargeType || k}|`, v); any = true; } }
+        if (!any && money0(ev.TotalAmount)) addAgg(agg, String(ev.SellerSKU || ""), `${T}|${T}|`, money0(ev.TotalAmount));
+      }
+    }
+  }
+}
+
+/** Pulls one LA-time day of financial events (resuming a half-done day), then replaces that day's rows. */
 async function syncDay(S: Store, day: string, maxCalls: number): Promise<{ done: boolean; calls: number }> {
   const start = dayStart(day), end = Math.min(dayStart(addDays(day, 1)), Date.now() - 3 * 60_000);
   if (end <= start) return { done: true, calls: 0 };
-  const agg: Agg = new Map();
-  let token: string | undefined, calls = 0, tx = 0, deferred = 0, deferredN = 0;
+  const part = S.setting("fin_partial", null);
+  const agg: Agg = new Map(part && part.day === day ? part.agg : []);
+  let token: string | undefined = part && part.day === day ? part.token : undefined, calls = 0, events = part && part.day === day ? part.events : 0;
+  const size = Number(S.setting("fin_page_size", 12)) || 12;
   do {
-    if (calls >= maxCalls) return { done: false, calls };
-    const q: Record<string, string> = { postedAfter: new Date(start).toISOString(), postedBefore: new Date(end).toISOString(), marketplaceId: S.amz.marketplaceId };
-    if (token) q.nextToken = token;
-    const b = await S.amz.ok("GET", "/finances/2024-06-19/transactions", q);
-    calls++;
-    if (b?.raw) throw new Error(`Finance response for ${day} could not be read (too large?)`);
-    const p = b?.payload || b || {};
-    for (const t of p.transactions || []) {
-      const st = String(t.transactionStatus || "RELEASED").toUpperCase();
-      if (st === "DEFERRED") { deferred += Number(t.totalAmount?.currencyAmount || 0); deferredN++; continue; }
-      if (st !== "RELEASED" && st !== "") continue;
-      flattenTx(t, agg); tx++;
+    if (calls >= maxCalls) { S.setSetting("fin_partial", { day, token, agg: [...agg], events }); return { done: false, calls }; }
+    const q: Record<string, string | number> = token ? { NextToken: token } : { PostedAfter: new Date(start).toISOString(), PostedBefore: new Date(end).toISOString(), MaxResultsPerPage: size };
+    let b: any;
+    try { b = await S.amz.ok("GET", "/finances/v0/financialEvents", q); }
+    catch (e: any) {
+      if (/NextToken|expired|invalid/i.test(e.message) && token) { S.setSetting("fin_partial", null); throw new Error(`page token expired for ${day}, will redo the day`); }
+      throw e;
     }
-    token = p.nextToken || undefined;
-    if (token) await new Promise((r) => setTimeout(r, 2100)); // 0.5 requests / second
+    calls++;
+    if (b?.raw) { S.setSetting("fin_page_size", Math.max(3, Math.floor(size / 2))); S.setSetting("fin_partial", null); throw new Error(`response too large for ${day}; page size lowered to ${Math.max(3, Math.floor(size / 2))}`); }
+    const p = b?.payload || b || {};
+    const fe = p.FinancialEvents || {};
+    for (const v of Object.values(fe)) if (Array.isArray(v)) events += v.length;
+    flattenV0(fe, agg);
+    token = p.NextToken || undefined;
+    if (token) await new Promise((r) => setTimeout(r, 2050)); // 0.5 requests / second
   } while (token);
   S.ctx.storage.transactionSync(() => {
     S.run(`DELETE FROM fin_daily WHERE day=?`, day);
@@ -88,37 +154,44 @@ async function syncDay(S: Store, day: string, maxCalls: number): Promise<{ done:
       const [sku, cat] = k.split("\u0001");
       S.run(`INSERT INTO fin_daily (day, sku, cat, amount, qty, n) VALUES (?,?,?,?,?,?)`, day, sku, cat, r4(v.amount), v.qty, v.n);
     }
-    S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,?,?,?)`, day, Date.now(), tx, round2(deferred), deferredN);
+    S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,?,0,0)`, day, Date.now(), events);
+    S.setSetting("fin_partial", null);
   });
   return { done: true, calls };
 }
 
 /** Background job: backfill from FIN_START (newest days first), then keep the last week fresh. */
 export async function financeTick(S: Store): Promise<string | false> {
+  if (!S.setting("fin_v0", 0)) { // first run with Finances v0: drop what the first attempt stored
+    S.run(`DELETE FROM fin_daily`); S.run(`DELETE FROM fin_days`); S.setSetting("fin_partial", null); S.setSetting("fin_v0", 1);
+  }
   const cfg = { start: FIN_START, ...S.setting("fin_sync", {}) };
   const today = S.salesToday();
-  const have = new Map(S.all(`SELECT day, fetched_at FROM fin_days WHERE day >= ?`, cfg.start).map((r) => [r.day, r.fetched_at]));
+  const have = new Map(S.all(`SELECT day, fetched_at, tx FROM fin_days WHERE day >= ?`, cfg.start).map((r) => [r.day, r]));
   const todo: string[] = [];
   for (let d = today; d >= cfg.start; d = addDays(d, -1)) {
-    const f = have.get(d);
+    const row = have.get(d), f = row?.fetched_at;
     const age = f ? Date.now() - f : Infinity;
+    if (row && row.tx < 0) { if (age > 3600_000) todo.push(d); continue; } // failed: retry after an hour
     const recent = d >= addDays(today, -7);
     // today every hour, the last week every 6 hours (Amazon keeps releasing deferred money), older days once (+ refresh after 3 days)
     if (!f || (d === today && age > 3600_000) || (recent && age > 6 * 3600_000) || (d >= addDays(today, -30) && f < dayStart(addDays(d, 3)))) todo.push(d);
   }
+  const part = S.setting("fin_partial", null);
+  if (part && todo.includes(part.day)) { todo.splice(todo.indexOf(part.day), 1); todo.unshift(part.day); }
   if (!todo.length) return "up to date";
-  let budget = Math.min(15, Math.max(0, S.budgetLeft() - 6)), done = 0;
+  let budget = 28, done = 0;
   for (const d of todo) {
     if (budget < 2) break;
     try {
-      const r = await syncDay(S, d, Math.min(budget, 20));
+      const r = await syncDay(S, d, budget);
       budget -= r.calls;
       if (!r.done) break;
       done++;
     } catch (e: any) {
       if (e instanceof RateLimited) break;
       S.log("finance", `${d}: ${e.message}`); console.error("finance", d, e.message);
-      S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,0,0,0)`, d, Date.now());
+      S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,-1,0,0)`, d, Date.now());
     }
   }
   S.setSetting("fin_progress", { remaining: todo.length - done, at: Date.now() });
@@ -138,18 +211,20 @@ export const GROUPS: [string, string][] = [
   ["tax", "Sales tax (collected & remitted by Amazon — excluded)"], ["payout", "Payouts & reserves (excluded)"],
 ];
 export function classify(cat: string): { g: string; label: string } {
-  const [t, a = "", b = ""] = cat.split("|");
+  let [t, a = "", b = ""] = cat.split("|");
+  if (a === "ItemCharge" || a === "ItemFee") { a = b; b = ""; } // Finances v0 names
+  if (a === "Promotion") return /Refund|Chargeback|GuaranteeClaim/i.test(t) ? { g: "refunds", label: "Promotions returned on refunds" } : { g: "promos", label: "Promotions (coupons, Subscribe & Save, deals)" };
   const all = `${t} ${a} ${b}`;
   if (a === "_units") return { g: "units", label: "Units" };
   if (/tax/i.test(a) || /tax/i.test(b)) return { g: "tax", label: human(b || a) };
-  if (/Transfer|Disburse|Payout|DebtRecovery|DebtPayment|Reserve|Loan|PaymentRetraction|Withdraw/i.test(t)) return { g: "payout", label: human(`${t} ${b || a}`) };
+  if (/Transfer|Disburse|Payout|DebtRecovery|DebtPayment|ReserveEvent|ReserveDebit|ReserveCredit|LoanServicing|PaymentRetraction|Withdraw/i.test(`${t} ${a}`)) return { g: "payout", label: human(`${t} ${b || a}`) };
   if (/ProductAds|Advertis|Sponsored|AdsPayment|CostOfAdvertising/i.test(all)) return { g: "ads", label: "Amazon Ads charged to seller account" };
   const refundish = /Refund|Chargeback|GuaranteeClaim|AtoZ|A-to-z/i.test(t);
   if (/^(ProductCharges|Principal|ItemPrice)$/i.test(a)) return refundish ? { g: "refunds", label: "Refunded sales" } : { g: "sales", label: "Product sales" };
   if (/^(Shipping|ShippingCharges|GiftWrap|GiftWrapCharges|ShippingCharge)$/i.test(a)) return refundish ? { g: "refunds", label: "Refunded shipping & gift wrap" } : { g: "sales", label: "Shipping & gift wrap credits" };
   if (/Promo|Discount|Rebate|Coupon(?!Fee)/i.test(a) && !/Fee/i.test(b)) return refundish ? { g: "refunds", label: "Promotions returned on refunds" } : { g: "promos", label: human(b && b !== a ? `${a} · ${b}` : a) };
-  if (/Reimburs|SAFE|WarehouseLost|WarehouseDamage|Liquidation|FreeReplacement|Compensat|MissingFromInbound|LostInbound/i.test(all)) return { g: "reimburse", label: human(b || a || t) };
-  if (refundish) return { g: "refund_fees", label: /RefundCommission/i.test(b) ? "Refund administration fee" : /Commission/i.test(b) ? "Referral fee returned on refunds" : /FBA|Fulfil/i.test(b) ? "FBA fee returned on refunds" : human(b || a) };
+  if (/Reimburs|SAFE|Warehouse_?Lost|Warehouse_?Damage|Liquidation|FreeReplacement|Compensat|MissingFromInbound|LostInbound|Lost_?Inbound|Damaged/i.test(all) || (t === "Adjustment" && !/Postage|Fee|Charge|Debt|Reserve/i.test(a))) return { g: "reimburse", label: human((b || a || t).replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase())) };
+  if (refundish) { const nm = b || a; return { g: "refund_fees", label: /RefundCommission/i.test(nm) ? "Refund administration fee" : /Commission/i.test(nm) ? "Referral fee returned on refunds" : /FBA|Fulfil/i.test(nm) ? "FBA fee returned on refunds" : human(nm) }; }
   if (/Commission|Referral|ClosingFee|VariableClosing|DigitalServicesFee/i.test(`${a} ${b}`)) return { g: "selling_fees", label: /Closing/i.test(b) ? "Closing fees" : /DigitalServices/i.test(b) ? "Digital services fee" : "Referral fees" };
   if (/FBAPerUnit|FBAPerOrder|Fulfil|FBAWeight|PickAndPack|WeightBased|FBATransactionFee|ShippingChargeback|ShippingHB/i.test(`${a} ${b}`)) return { g: "fba_fees", label: /Chargeback|ShippingHB/i.test(b) ? human(b) : "FBA fulfillment fees" };
   if (/Storage|LongTerm|AgedInventory|Overage|CapacityFee|Utilization/i.test(all)) return { g: "storage_fees", label: human(b || a || t) };
@@ -413,7 +488,7 @@ export function pnl(S: Store, from: string, to: string, group: string) {
   finish(tot);
   const periods = [...per].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([k, v]) => ({ period: k, ...finish(v) }));
   const skus = [...bySku.values()].map((o) => { finish(o); const t = titles.get(o.sku) || {}; return { ...o, title: t.title || "", asin: t.asin || "", image: t.image || null }; });
-  const syncedDays = S.all(`SELECT day, deferred, deferred_n FROM fin_days WHERE day >= ? AND day <= ?`, from, to);
+  const syncedDays = S.all(`SELECT day, deferred, deferred_n FROM fin_days WHERE day >= ? AND day <= ? AND tx >= 0`, from, to);
   const span = Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS) + 1;
   return {
     from, to, group, totals: tot, periods, skus, expenseCats: [...expCats].map(([category, amount]) => ({ category, amount: round2(amount) })).sort((a, b) => a.amount - b.amount),

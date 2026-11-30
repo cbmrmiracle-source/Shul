@@ -3368,7 +3368,7 @@ PAGES.pnl = async (el) => {
     if (!d) return;
     const T = d.totals, Pv = d.previous?.totals || null, C = d.coverage;
     const cov = [];
-    if (C.financeDays < C.days) cov.push(`<b>Amazon finance data:</b> ${fmtN(C.financeDays)} of ${fmtN(C.days)} days loaded${C.progress?.remaining ? ` — still loading history (${fmtN(C.progress.remaining)} days to go, about ${Math.ceil(C.progress.remaining / 6)} min)` : ""}.`);
+    if (C.financeDays < C.days) cov.push(`<b>Amazon finance data:</b> ${fmtN(C.financeDays)} of ${fmtN(C.days)} days loaded${C.progress?.remaining ? ` — still loading history from Amazon (${fmtN(C.progress.remaining)} days to go, roughly ${C.progress.remaining > 90 ? Math.ceil(C.progress.remaining / 60) + " hours" : C.progress.remaining + " minutes"}; newest days first)` : ""}.`);
     if (C.deferred) cov.push(`<b>${fmt$(C.deferred)}</b> of recent sales is still deferred by Amazon (not released yet) and isn't counted until it is.`);
     if (C.noCost.length) cov.push(`<b>No cost for ${C.noCost.length} SKU${C.noCost.length === 1 ? "" : "s"}</b> (${fmtN(C.noCost.reduce((a, x) => a + x.units, 0))} units) — not mapped to products, or no purchase found: ${C.noCost.slice(0, 6).map((x) => `<span class="mono">${esc(x.sku)}</span>`).join(", ")}${C.noCost.length > 6 ? "…" : ""}. <a href="#/inv-skus">Map them</a>.`);
     if (!C.adDays && !d.categories.some((c) => c.g === "ads")) cov.push(`<b>No advertising data</b> for this period yet — upload the Sponsored Products “Advertised product” daily report (or we connect Amazon Ads directly).`);
