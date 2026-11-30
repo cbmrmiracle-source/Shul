@@ -252,3 +252,21 @@ table.ship-t tr.sub > td { background: var(--panel-2); padding: 4px 10px 12px; }
 table.ship-t tr.open > td { border-bottom: 0; }
 table.ship-t tr.made-here > td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
 table.ship-t tr.made-here > td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+
+/* ---- uploads / invoices / PO by SKU ---- */
+.opt-card { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; background: var(--panel); }
+.opt-card:has(input:checked) { border-color: var(--brand); background: var(--info-bg); }
+.opt-card input { margin-top: 3px; }
+.dropzone { border: 2px dashed var(--line); border-radius: 10px; padding: 18px; text-align: center; cursor: pointer; color: var(--muted); background: var(--panel-2); margin-top: 12px; transition: border-color .15s, background .15s; }
+.dropzone:hover, .dropzone.over { border-color: var(--brand-2); background: var(--info-bg); color: var(--text); }
+.att-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.att { display: flex; gap: 10px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--panel); min-width: 0; }
+.att-prev { flex: none; width: 52px; height: 52px; border-radius: 6px; overflow: hidden; background: var(--panel-2); display: grid; place-items: center; border: 1px solid var(--line-2); }
+.att-prev img { width: 100%; height: 100%; object-fit: cover; }
+.att-ico { font-size: 11px; font-weight: 700; color: var(--bad); }
+.att-meta { flex: 1; min-width: 0; } .att-meta a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.att-drop { margin-top: 0; display: grid; place-items: center; min-height: 70px; padding: 8px; }
+table.posku tr.off td { opacity: .45; }
+table.posku tr.off td:first-child { opacity: 1; }
+table.posku select { font-size: 12.5px; }
+.empty-state { text-align: center; padding: 40px 16px; }

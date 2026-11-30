@@ -62,10 +62,18 @@ export function productStats(S: Store, onlyId?: number) {
                          FROM sales_daily WHERE day > ? AND day <= ? GROUP BY sku`, addDays(y, -7), addDays(y, -14), addDays(y, -30), y)) {
     for (const m of bySku.get(r.sku) || []) { add(l7, m.product_id, r.a * m.qty); add(l14, m.product_id, r.b * m.qty); add(l30, m.product_id, r.c * m.qty); }
   }
-  // units committed to shipments built here that haven't been deducted yet
+  // reserved: units in shipments that are still being worked on (draft plans, or Amazon status WORKING) and not deducted yet
   const deducted = new Set(S.all(`SELECT ref FROM ship_deductions`).map((x) => x.ref));
+  const fbaByPlan = new Map<number, string[]>();
+  for (const f of S.all(`SELECT shipment_id, plan_id, status, items_json FROM fba_shipments`)) {
+    if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push(String(f.status || "").toUpperCase()); continue; }
+    if (String(f.status || "").toUpperCase() !== "WORKING" || deducted.has(f.shipment_id)) continue;
+    for (const it of JSON.parse(f.items_json || "[]")) for (const m of bySku.get(it.sku) || []) add(reserved, m.product_id, (it.shipped || 0) * m.qty);
+  }
   for (const p of S.all(`SELECT id FROM ship_plans WHERE status NOT IN ('cancelled')`)) {
     if (deducted.has(`PLAN-${p.id}`)) continue;
+    const st = fbaByPlan.get(p.id);
+    if (st && st.length && !st.includes("WORKING")) continue; // already shipped / closed at Amazon
     for (const it of S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, p.id)) for (const m of bySku.get(it.sku) || []) add(reserved, m.product_id, it.qty * m.qty);
   }
   for (const m of maps) { if (!skus.has(m.product_id)) skus.set(m.product_id, []); skus.get(m.product_id)!.push(m.sku); }
@@ -83,7 +91,7 @@ export function productStats(S: Store, onlyId?: number) {
     let suggested = Math.ceil(daily * cover - (oh + ib + fb));
     if (suggested > 0 && v && n(v.case_qty) > 1 && /up|yes/i.test(v.rounding || "")) suggested = Math.ceil(suggested / n(v.case_qty)) * n(v.case_qty);
     return {
-      ...p, onHand: oh, reserved: rs, free: oh - rs, inbound: ib, fba: fb, total: oh + ib + fb,
+      ...p, onHand: oh, reserved: rs, free: oh - rs, available: oh - rs, inbound: ib, fba: fb, total: oh + ib + fb,
       value: round2(oh * (p.avg_cost || 0)), totalValue: round2((oh + ib + fb) * (p.avg_cost || 0)),
       sold7: Math.round(a), sold14: Math.round(b), sold30: Math.round(c), perDay: round2(daily), coverDays: cover,
       suggested: daily ? suggested : Math.min(0, suggested), skus: skus.get(p.id) || [],
@@ -115,8 +123,11 @@ const truthy = (v: string) => /^(true|yes|1|y)$/i.test(v || "");
 const ts = (v: string) => { if (!v) return null; const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
 const isoDay = (v: string) => { const t = ts(v); return t ? new Date(t).toISOString().slice(0, 10) : null; };
 
-export function importCsv(S: Store, kind: string, csv: string, user: string) {
+/** mode "add": only new rows are added, existing ones are left alone. mode "update": new rows are added and existing ones are overwritten. */
+export function importCsv(S: Store, kind: string, csv: string, user: string, mode: "add" | "update" = "update") {
   const rows = rowsOf(csv);
+  const addOnly = mode === "add";
+  const seenSku = new Set<string>(), seenPo = new Set<number>(), skipPo = new Set<number>();
   let added = 0, updated = 0, skipped = 0;
   const errors: string[] = [];
   const now = Date.now();
@@ -126,6 +137,7 @@ export function importCsv(S: Store, kind: string, csv: string, user: string) {
         if (kind === "products") {
           const name = pick(o, "Product ID", "ProductName", "Name"); if (!name) { skipped++; continue; }
           const cur = S.one(`SELECT id FROM inv_products WHERE name=?`, name);
+          if (cur && addOnly) { skipped++; continue; }
           const vals = [pick(o, "ItemId") || null, pick(o, "Title") || name, pick(o, "ImageUrl", "Image") || null, pick(o, "Upc") || null, n(pick(o, "AveragePrice", "AvgCost", "Average Cost")) || n(pick(o, "VendorCost")) || 0, pick(o, "Tags", "TagMapped") || null];
           if (cur) { S.run(`UPDATE inv_products SET ext_id=COALESCE(?, ext_id), title=?, image=COALESCE(?, image), upc=COALESCE(?, upc), avg_cost=?, tags=COALESCE(?, tags), updated_at=? WHERE id=?`, ...vals, now, cur.id); updated++; }
           else { S.run(`INSERT INTO inv_products (ext_id, name, title, image, upc, avg_cost, tags, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,1,?,?)`, vals[0], name, ...vals.slice(1), now, now); added++; }
@@ -135,6 +147,7 @@ export function importCsv(S: Store, kind: string, csv: string, user: string) {
           const vals = [pick(o, "VendorId") || null, pick(o, "Address1"), pick(o, "Address2"), pick(o, "City"), pick(o, "State"), pick(o, "Postal"), pick(o, "Country"), pick(o, "Phone"), pick(o, "Email"),
             nn(pick(o, "LeadDays")), nn(pick(o, "PurchaseDays")), nn(pick(o, "SafetyStock")), nn(pick(o, "OrderMinimumAmount")), pick(o, "Terms"), pick(o, "Currency") || "USD", del ? 0 : 1];
           const cur = S.one(`SELECT id FROM vendors WHERE name=?`, name.trim());
+          if (cur && addOnly) { skipped++; continue; }
           if (cur) { S.run(`UPDATE vendors SET ext_id=?, address1=?, address2=?, city=?, state=?, postal=?, country=?, phone=?, email=?, lead_days=?, purchase_days=?, safety_stock=?, order_min=?, terms=?, currency=?, active=? WHERE id=?`, ...vals, cur.id); updated++; }
           else { S.run(`INSERT INTO vendors (ext_id, address1, address2, city, state, postal, country, phone, email, lead_days, purchase_days, safety_stock, order_min, terms, currency, active, name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...vals, name.trim(), ts(pick(o, "AddedOn")) || now); added++; }
         } else if (kind === "vendor_items") {
@@ -149,6 +162,7 @@ export function importCsv(S: Store, kind: string, csv: string, user: string) {
           // 9Yard's vendor-item id identifies the row (one vendor can sell the same product under two item names)
           const cur = ext ? S.one(`SELECT id FROM vendor_items WHERE ext_id=?`, ext)
             : S.one(`SELECT id FROM vendor_items WHERE product_id=? AND vendor_id=? AND vendor_item_name=?`, prod.id, ven.id, pick(o, "VendorItemName") || pname);
+          if (cur && addOnly) { skipped++; continue; }
           if (cur) { S.run(`UPDATE vendor_items SET product_id=?, vendor_id=?, vendor_item_name=?, model=?, price=?, avg_price=?, case_qty=?, moq=?, rounding=?, out_of_stock=?, is_primary=?, upc=?, notes=?, length=?, width=?, height=?, weight=?, active=? WHERE id=?`, ...vals, cur.id); updated++; }
           else { S.run(`INSERT INTO vendor_items (product_id, vendor_id, vendor_item_name, model, price, avg_price, case_qty, moq, rounding, out_of_stock, is_primary, upc, notes, length, width, height, weight, active, ext_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...vals, ext); added++; }
         } else if (kind === "mappings") {
@@ -158,8 +172,17 @@ export function importCsv(S: Store, kind: string, csv: string, user: string) {
           if (!sku || !pname || !(qty > 0)) { skipped++; continue; }
           const prod = S.one(`SELECT id FROM inv_products WHERE name=?`, pname);
           if (!prod) { skipped++; if (errors.length < 15) errors.push(`Row ${i + 2}: product "${pname}" not found`); continue; }
-          const cur = S.one(`SELECT qty FROM inv_mappings WHERE sku=? AND product_id=?`, sku, prod.id);
-          if (cur && cur.qty === qty) { skipped++; continue; }
+          let cur = S.one(`SELECT qty FROM inv_mappings WHERE sku=? AND product_id=?`, sku, prod.id);
+          if (addOnly) {
+            // add: only SKUs that have no mapping yet (or new lines of a SKU first mapped in this file)
+            if (cur || (!seenSku.has(sku) && S.one(`SELECT 1 x FROM inv_mappings WHERE sku=?`, sku))) { skipped++; continue; }
+          } else if (!seenSku.has(sku)) {
+            // update: the file's lines replace the SKU's whole mapping
+            const had = S.one(`SELECT COUNT(*) c FROM inv_mappings WHERE sku=?`, sku).c;
+            if (had) { S.run(`DELETE FROM inv_mappings WHERE sku=?`, sku); if (!cur) updated++; }
+          }
+          seenSku.add(sku);
+          if (!addOnly && cur && cur.qty === qty) { S.run(`INSERT OR REPLACE INTO inv_mappings (sku, product_id, qty) VALUES (?,?,?)`, sku, prod.id, qty); skipped++; continue; }
           S.run(`INSERT OR REPLACE INTO inv_mappings (sku, product_id, qty) VALUES (?,?,?)`, sku, prod.id, qty);
           cur ? updated++ : added++;
         } else if (kind === "purchase_orders") {
@@ -172,7 +195,8 @@ export function importCsv(S: Store, kind: string, csv: string, user: string) {
             Math.round(n(pick(o, "TotalItems"))), n(pick(o, "TotalQty")), n(pick(o, "TotalRecievedQty", "TotalReceivedQty")), n(pick(o, "TotalReceivedValue")), n(pick(o, "AmountPaid")),
             pick(o, "Currency") || "USD", pick(o, "Notes"), JSON.stringify(atts), pick(o, "SubmittedBy")];
           const cur = S.one(`SELECT id, imported FROM purchase_orders WHERE id=?`, id);
-          if (cur && !cur.imported) { skipped++; continue; } // never overwrite a PO edited here
+          if (cur && addOnly) { skipped++; continue; }
+          if (cur && !cur.imported) { skipped++; if (errors.length < 15) errors.push(`PO ${id} was created or edited in this system — left as it is`); continue; }
           S.run(`INSERT OR REPLACE INTO purchase_orders (id, vendor_id, vendor_name, status, warehouse_id, warehouse_name, invoice_number, invoice_date, created_at, submitted_at, expected_on,
                    other_cost, subtotal, total_items, total_qty, received_qty, received_value, amount_paid, currency, notes, attachments, submitted_by, imported, items_cost, updated_at)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`, id, ...vals, n(pick(o, "SubTotal")) - n(pick(o, "OtherCost")), now);
@@ -181,6 +205,13 @@ export function importCsv(S: Store, kind: string, csv: string, user: string) {
           const po = Math.round(n(pick(o, "PurchaseOrderId", "PoId", "PO")));
           const pname = pick(o, "ProductName", "Product", "ItemName", "Product ID"), viname = pick(o, "VendorItemName", "VendorItem");
           need(S.one(`SELECT 1 x FROM purchase_orders WHERE id=?`, po), `PO ${po} not found — import the PO list first`);
+          if (!seenPo.has(po)) {
+            seenPo.add(po);
+            const has = S.one(`SELECT COUNT(*) c FROM po_items WHERE po_id=?`, po).c;
+            if (has && addOnly) skipPo.add(po); // add: POs that already have lines are left alone
+            else if (has) { S.run(`DELETE FROM po_items WHERE po_id=?`, po); updated++; } // update: the file's lines replace the PO's lines
+          }
+          if (skipPo.has(po)) { skipped++; continue; }
           const prod = S.one(`SELECT id FROM inv_products WHERE name=?`, pname) || S.one(`SELECT product_id id FROM vendor_items WHERE vendor_item_name=?`, viname);
           const vi = prod ? S.one(`SELECT id FROM vendor_items WHERE product_id=? AND vendor_id=(SELECT vendor_id FROM purchase_orders WHERE id=?)`, prod.id, po) : null;
           S.run(`INSERT INTO po_items (po_id, product_id, vendor_item_id, name, qty, case_qty, price, discount, extra_cost, received) VALUES (?,?,?,?,?,?,?,?,?,?)`,
@@ -315,6 +346,91 @@ export function posFromForecast(S: Store, lines: { productId: number; qty: numbe
   const ids: number[] = [];
   for (const [vendorId, items] of byVendor) ids.push(savePo(S, { vendorId, items }, user).id);
   return ids;
+}
+
+// ---------- purchase orders from a SKU list ----------
+/** SKU + qty list → product lines via mappings, with every vendor option, the last purchase and open drafts per vendor. */
+export function poBySkuPreview(S: Store, csv: string) {
+  const rows = rowsOf(csv);
+  const perProduct = new Map<number, { qty: number; from: { sku: string; skuQty: number; per: number }[] }>();
+  const unmapped: { sku: string; qty: number; known: boolean }[] = [];
+  let skuCount = 0;
+  for (const o of rows) {
+    const sku = pick(o, "SKU", "Sku", "SellerSku", "MSKU"), qty = n(pick(o, "Qty", "Quantity", "Units"));
+    if (!sku || !(qty > 0)) continue;
+    skuCount++;
+    let maps = S.all(`SELECT product_id, qty FROM inv_mappings WHERE sku=?`, sku);
+    if (!maps.length) {
+      // a product name typed instead of a SKU counts as one unit of that product
+      const p = S.one(`SELECT id FROM inv_products WHERE name=? AND active=1`, sku);
+      if (p) maps = [{ product_id: p.id, qty: 1 }];
+    }
+    if (!maps.length) { unmapped.push({ sku, qty, known: !!S.one(`SELECT 1 x FROM products WHERE sku=?`, sku) }); continue; }
+    for (const m of maps) {
+      const cur = perProduct.get(m.product_id) || { qty: 0, from: [] };
+      cur.qty += qty * m.qty; cur.from.push({ sku, skuQty: qty, per: m.qty });
+      perProduct.set(m.product_id, cur);
+    }
+  }
+  need(skuCount, "No rows with a SKU and a quantity — use the template (columns SKU, Qty).");
+  const stats = new Map(productStats(S).map((p) => [p.id, p]));
+  const vendorIds = new Set<number>();
+  const lines = [...perProduct].map(([pid, v]) => {
+    const p = stats.get(pid);
+    const options = S.all(`SELECT vi.id, vi.vendor_id, v.name vendor, vi.vendor_item_name, vi.model, COALESCE(NULLIF(vi.price,0), NULLIF(vi.avg_price,0), ?, 0) price,
+                             vi.case_qty, vi.moq, vi.rounding, vi.is_primary, vi.out_of_stock, v.lead_days
+                           FROM vendor_items vi JOIN vendors v ON v.id=vi.vendor_id WHERE vi.product_id=? AND vi.active=1 AND COALESCE(v.active,1)=1
+                           ORDER BY vi.is_primary DESC, price ASC`, p?.avg_cost || 0, pid);
+    const last = S.one(`SELECT po.id po, po.vendor_id, po.vendor_name vendor, po.created_at at, po.status, i.price, i.qty, i.vendor_item_id FROM po_items i JOIN purchase_orders po ON po.id=i.po_id
+                        WHERE i.product_id=? AND po.status NOT IN ('Deleted','Draft') ORDER BY po.created_at DESC, po.id DESC LIMIT 1`, pid);
+    // default: the item last bought, else primary, else cheapest
+    const def = (last && options.find((o) => o.id === last.vendor_item_id)) || (last && options.find((o) => o.vendor_id === last.vendor_id)) || options[0] || null;
+    for (const o of options) vendorIds.add(o.vendor_id);
+    return { productId: pid, name: p?.name, title: p?.title, image: p?.image, avgCost: p?.avg_cost || 0, qty: v.qty, from: v.from,
+      onHand: p?.onHand || 0, available: p?.free || 0, inbound: p?.inbound || 0, fba: p?.fba || 0, perDay: p?.perDay || 0,
+      options, last: last || null, vendorItemId: def?.id || null };
+  }).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const drafts = vendorIds.size ? S.all(`SELECT id, vendor_id, vendor_name, created_at, subtotal, total_qty, (SELECT COUNT(*) FROM po_items WHERE po_id=purchase_orders.id) lines
+                                         FROM purchase_orders WHERE status='Draft' AND vendor_id IN (${[...vendorIds].map(() => "?").join(",")}) ORDER BY id DESC`, ...vendorIds) : [];
+  return { lines, unmapped, drafts, skuCount };
+}
+
+/** Lines → new draft POs (one per vendor) and/or appended to existing drafts. */
+export function poBySkuCreate(S: Store, lines: { productId: number; vendorItemId: number; qty: number; price?: number; target: string | number }[], user: string) {
+  const fresh = new Map<number, any[]>(), into = new Map<number, any[]>();
+  for (const l of lines) {
+    if (!(n(l.qty) > 0)) continue;
+    const vi = S.one(`SELECT vi.*, p.avg_cost FROM vendor_items vi JOIN inv_products p ON p.id=vi.product_id WHERE vi.id=?`, Number(l.vendorItemId));
+    const pname = S.one(`SELECT name FROM inv_products WHERE id=?`, l.productId)?.name || l.productId;
+    need(vi, `Pick a vendor for ${pname}.`);
+    const line = { productId: vi.product_id, vendorItemId: vi.id, name: vi.vendor_item_name, qty: n(l.qty), caseQty: vi.case_qty,
+      price: l.price !== undefined && l.price !== null && String(l.price) !== "" ? n(l.price) : (vi.price || vi.avg_price || vi.avg_cost || 0) };
+    if (l.target === "new" || !l.target) { if (!fresh.has(vi.vendor_id)) fresh.set(vi.vendor_id, []); fresh.get(vi.vendor_id)!.push(line); }
+    else {
+      const po = S.one(`SELECT id, status, vendor_id FROM purchase_orders WHERE id=?`, Number(l.target));
+      need(po && po.status === "Draft", `PO ${l.target} is not a draft any more.`);
+      need(po.vendor_id === vi.vendor_id, `PO ${l.target} is for a different vendor than ${pname}'s item.`);
+      if (!into.has(po.id)) into.set(po.id, []); into.get(po.id)!.push(line);
+    }
+  }
+  need(fresh.size || into.size, "Nothing to order.");
+  const created: number[] = [], updated: number[] = [];
+  S.ctx.storage.transactionSync(() => {
+    for (const [vendorId, items] of fresh) created.push(savePo(S, { vendorId, items, notes: "Created from a SKU upload" }, user).id);
+    for (const [poId, items] of into) {
+      for (const it of items) {
+        const same = S.one(`SELECT id FROM po_items WHERE po_id=? AND vendor_item_id=? AND price=?`, poId, it.vendorItemId, it.price);
+        if (same) S.run(`UPDATE po_items SET qty=qty+? WHERE id=?`, it.qty, same.id);
+        else S.run(`INSERT INTO po_items (po_id, product_id, vendor_item_id, name, qty, case_qty, price, discount, extra_cost, received) VALUES (?,?,?,?,?,?,?,0,0,0)`,
+          poId, it.productId, it.vendorItemId, it.name, it.qty, it.caseQty ?? null, it.price);
+      }
+      recalcPo(S, poId);
+      S.run(`UPDATE purchase_orders SET updated_at=? WHERE id=?`, Date.now(), poId);
+      updated.push(poId);
+    }
+  });
+  S.audit(user, "po.from_skus", { created, updated });
+  return { created, updated };
 }
 
 // ---------- shipment deduction ----------

@@ -106,4 +106,8 @@ export const MIGRATIONS: string[][] = [
     // errors moved to their own list with an end date; carry over existing ones for 30 days
     "INSERT INTO inv_errors (sku, qty, note, start_day, end_day, created_by, created_at) SELECT sku, errors, 'carried over', date('now'), date('now', '+30 days'), 'system', strftime('%s','now')*1000 FROM products WHERE errors > 0",
   ],
+  [
+    // low-inventory-level fee attribution on fee changes: applied | removed | likely | also
+    "ALTER TABLE fee_changes ADD COLUMN lil TEXT",
+  ],
 ];

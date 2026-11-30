@@ -1,7 +1,7 @@
 // HTTP routes for Inventory (/api/inv/*) and Purchasing (/api/purch/*), plus shipment deduction (/api/ship/deduct*).
 import type { Store } from "./store";
 import {
-  InvError, PO_STATUSES, deduct, deductionPreview, ensureWarehouses, getPo, importCsv, move, posFromForecast, productStats,
+  InvError, PO_STATUSES, deduct, poBySkuCreate, poBySkuPreview, deductionPreview, ensureWarehouses, getPo, importCsv, move, posFromForecast, productStats,
   receivePo, recalcPo, savePo, skuCosts, undoDeduct,
 } from "./inventory";
 import { randomToken } from "./util";
@@ -177,10 +177,12 @@ export async function invRoutes(S: Store, request: Request, path: string, method
                   ${w.length ? "WHERE " + w.join(" AND ") : ""} ORDER BY m.id DESC LIMIT 2000`, ...a);
   }
   const im = path.match(/^\/api\/inv\/import\/([a-z_]+)$/);
-  if (im && method === "POST") { const b = await body(); return importCsv(S, im[1], b.csv || "", who); }
+  if (im && method === "POST") { const b = await body(); return importCsv(S, im[1], b.csv || "", who, b.mode === "add" ? "add" : "update"); }
 
   // ----- purchasing -----
   if (path === "/api/purch/forecast" && method === "GET") return productStats(S).filter((p) => p.active);
+  if (path === "/api/purch/by-sku/preview" && method === "POST") { const b = await body(); return poBySkuPreview(S, b.csv || ""); }
+  if (path === "/api/purch/by-sku/create" && method === "POST") { const b = await body(); return { ok: true, ...poBySkuCreate(S, b.lines || [], who) }; }
   if (path === "/api/purch/from-forecast" && method === "POST") { const b = await body(); return { ok: true, ids: posFromForecast(S, b.lines || [], who) }; }
   if (path === "/api/purch/pos" && method === "GET") {
     return { statuses: PO_STATUSES, pos: S.all(`SELECT p.*, (SELECT COUNT(*) FROM po_items WHERE po_id=p.id) lines FROM purchase_orders p ORDER BY p.id DESC`) };
@@ -202,11 +204,45 @@ export async function invRoutes(S: Store, request: Request, path: string, method
       const key = `${randomToken(12)}.${(String(f.name).split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5)}`;
       await S.env.IMAGES.put(key, await f.arrayBuffer(), { metadata: { type: f.type || "application/octet-stream", name: f.name } });
       const p = getPo(S, id);
-      p.attachments.push({ name: f.name, url: `/api/purch/file/${key}`, at: Date.now(), by: who });
+      const kind = String(fd.get("kind") || "invoice") === "other" ? "other" : "invoice";
+      p.attachments.push({ name: f.name, url: `/api/purch/file/${key}`, type: f.type || "", size: f.size, kind, at: Date.now(), by: who });
       S.run(`UPDATE purchase_orders SET attachments=?, updated_at=? WHERE id=?`, JSON.stringify(p.attachments), Date.now(), id);
+      // an invoice upload can fill in the invoice number/date at the same time
+      const invNo = String(fd.get("invoiceNumber") || "").trim(), invDate = String(fd.get("invoiceDate") || "").trim();
+      if (invNo) S.run(`UPDATE purchase_orders SET invoice_number=? WHERE id=?`, invNo, id);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(invDate)) S.run(`UPDATE purchase_orders SET invoice_date=? WHERE id=?`, invDate, id);
+      S.audit(who, "po.attach", { id, name: f.name, kind });
+      return getPo(S, id);
+    }
+    if (sub === "detach" && method === "POST") {
+      const b = await body();
+      const p = getPo(S, id);
+      const i = Number(b.index);
+      need(p.attachments[i], "File not found.");
+      const [gone] = p.attachments.splice(i, 1);
+      const key = String(gone.url || "").match(/\/api\/purch\/file\/(.+)$/)?.[1];
+      if (key) await S.env.IMAGES.delete(key);
+      S.run(`UPDATE purchase_orders SET attachments=?, updated_at=? WHERE id=?`, JSON.stringify(p.attachments), Date.now(), id);
+      S.audit(who, "po.detach", { id, name: gone.name });
       return getPo(S, id);
     }
     if (sub === "recalc" && method === "POST") { recalcPo(S, id); return getPo(S, id); }
+  }
+  // ----- company logo (printed on purchase orders) -----
+  if (path === "/api/purch/logo" && method === "GET") {
+    const obj = await S.env.IMAGES.getWithMetadata("brand-logo", "arrayBuffer");
+    if (!obj.value) return new Response(null, { status: 302, headers: { location: "/logo.svg" } });
+    return new Response(obj.value, { headers: { "content-type": (obj.metadata as any)?.type || "image/png", "cache-control": "no-cache" } });
+  }
+  if (path === "/api/purch/logo" && method === "POST") {
+    need(S.one(`SELECT role FROM users WHERE email=?`, who)?.role === "admin", "Only an admin can change the logo.");
+    const fd = await request.formData();
+    const f: any = fd.get("file");
+    if (!f || typeof f === "string") { await S.env.IMAGES.delete("brand-logo"); return { ok: true, reset: true }; }
+    need(/^image\//.test(f.type || ""), "Upload an image (PNG, JPG or SVG).");
+    need(f.size <= 2 * 1024 * 1024, "Logo must be under 2 MB.");
+    await S.env.IMAGES.put("brand-logo", await f.arrayBuffer(), { metadata: { type: f.type } });
+    return { ok: true };
   }
   const fileM = path.match(/^\/api\/purch\/file\/([a-f0-9]{24}\.[a-z0-9]{1,5})$/);
   if (fileM && method === "GET") {

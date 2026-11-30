@@ -5,7 +5,7 @@ import { MIGRATIONS, SCHEMA } from "./schema";
 import { emailLayout, emailProvider, emailTable, sendMail } from "./email";
 import { BACKFILL_DAYS, pendingReport, pollReports, requestOrders, requestReport, syncCatalog, syncInventory } from "./sync";
 import { DEFAULT_RULES, REASON_MANUAL, REASON_REPRICE, REASON_SELLERS, enqueueOffers, processOfferBatch, processPriceQueue, type Rule } from "./offers";
-import { DEFAULT_FEE_EMAIL, buildFeeEmail, diffFees, feeChanges, maybeSendFeeEmail } from "./fees";
+import { DEFAULT_FEE_EMAIL, backfillLil, buildFeeEmail, diffFees, feeChanges, maybeSendFeeEmail } from "./fees";
 import { DEFAULT_INV_SETTINGS, compareRanges, inventoryRows, priceAnalysis, productMeta, resolveSkus, salesGrid, salesReport } from "./analysis";
 import { currentImages, processImageJobs, queueImageJob, storeUpload } from "./images";
 import { invRoutes } from "./inventory_routes";
@@ -577,6 +577,7 @@ export class Store extends DurableObject {
 
     // ----- fees -----
     if (path === "/api/fees") {
+      backfillLil(this);
       const to = q.get("to") || d, from = q.get("from") || addDays(to, -6);
       const changes = feeChanges(this, from, to);
       const lowInv = this.all(`SELECT pl.*, p.title, p.image, COALESCE(p.is_mrm, p.mrm_auto, 0) mrm FROM planning pl LEFT JOIN products p ON p.sku=pl.sku
