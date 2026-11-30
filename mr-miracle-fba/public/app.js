@@ -240,6 +240,7 @@ const ICONS = {
   upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   doc: '<path d="M6 2h9l5 5v15H6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 12h8M9 16h8M14 2v6h6" fill="none" stroke="currentColor" stroke-width="2"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 5.5l1 1 2-2M4 11.5l1 1 2-2M4 17.5l1 1 2-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
   users: '<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" fill="none" stroke="currentColor" stroke-width="2"/>',
 };
 const NAV = [
@@ -247,14 +248,14 @@ const NAV = [
   ["sec", "Sales"], ["sales", "Sales analysis", "sales"], ["price", "Price vs sales", "price"], ["grid", "Daily grid", "grid"], ["compare", "Compare periods", "compare"],
   ["sec", "Pricing"], ["repricer", "Repricer", "repricer"], ["pricing", "Mr Miracle pricing", "tag"],
   ["sec", "Monitoring"], ["fees", "FBA fee changes", "fees"], ["sellers", "Seller count", "sellers"],
-  ["sec", "FBA"], ["inventory", "Inventory status", "inv"], ["shipping", "Shipping", "truck"],
+  ["sec", "FBA"], ["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["shipping", "Shipping", "truck"],
   ["sec", "Inventory"], ["inv-products", "Products", "box"], ["inv-skus", "SKUs & mappings", "link"], ["inv-vendors", "Vendors", "users"], ["inv-vendor-items", "Vendor items", "tag"], ["inv-moves", "Stock movements", "swap"], ["inv-warehouses", "Warehouses", "home"], ["inv-import", "Uploads", "upload"],
   ["sec", "Purchasing"], ["purch-forecast", "Forecasting", "chart"], ["purch-pos", "Purchase orders", "doc"],
   ["sec", "Listings"], ["images", "Image updates", "img"],
   ["sec", "Admin"], ["settings", "Settings & sync", "gear"], ["users", "Users", "users", "admin"],
 ];
 
-const WAREHOUSE_NAV = [["sec", "FBA"], ["inventory", "Inventory status", "inv"], ["shipping", "Shipping", "truck"],
+const WAREHOUSE_NAV = [["sec", "FBA"], ["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["send-pack", "Pack settings", "box"], ["shipping", "Shipping", "truck"],
   ["sec", "Inventory"], ["inv-products", "Products", "box"], ["inv-moves", "Stock movements", "swap"], ["sec", "Purchasing"], ["purch-pos", "Purchase orders", "doc"]];
 function shell() {
   $("#root").innerHTML = `<div class="app">
@@ -658,7 +659,7 @@ PAGES.inventory = async (el, params) => {
     </div></div>
     <div class="card hidden" id="sendbar" style="position:sticky;top:8px;z-index:20;border-color:var(--brand-2)"><div class="row between">
       <div><b id="sendcount">0 products</b> <span class="muted" id="sendunits"></span></div>
-      <div class="row"><button id="sendclear">Clear</button><button class="primary" id="sendgo">Create send list →</button></div></div></div>
+      <div class="row"><button id="sendclear">Clear</button><button class="primary" id="sendgo">Add to send list →</button></div></div></div>
     <div id="body"></div>`;
   $("#sort").value = sortBy;
   const today0 = todayLA();
@@ -675,12 +676,7 @@ PAGES.inventory = async (el, params) => {
     $("#sendunits").textContent = `· ${fmtN(units)} units`;
   };
   $("#sendclear").onclick = () => { send.clear(); updSend(); draw(); };
-  $("#sendgo").onclick = async () => {
-    try {
-      const r = await api("POST", "/ship/plans", { name: `Shipment ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`, items: [...send].map(([sku, qty]) => ({ sku, qty })) });
-      location.hash = "#/shipping?id=" + r.id;
-    } catch (e) { toast(e.message, true); }
-  };
+  $("#sendgo").onclick = () => addToSendList([...send].filter(([, qty]) => qty > 0).map(([sku, qty]) => ({ sku, qty })), () => send.clear());
 
   const drawErrors = async () => {
     $("#filters").classList.add("hidden");
@@ -2605,6 +2601,7 @@ PAGES["purch-forecast"] = async (el) => {
     const selCost = [...sel].reduce((a, id) => { const p = rows.find((x) => x.id === id); return a + (p ? q(p) * (p.vendor?.price || 0) : 0); }, 0);
     el.innerHTML = header("Forecasting", "What to buy: sales across all mapped SKUs × (vendor lead + purchase days), minus warehouse, inbound and FBA stock, rounded to the case",
       canEdit() ? `<button id="bysku">Upload PO by SKU</button><button class="primary" id="po" ${sel.size ? "" : "disabled"}>Create purchase orders (${sel.size})</button>` : "") + `
+      <div id="nob-slot"></div>
       <div class="card"><div class="row between"><div class="row"><div class="seg" id="seg">${[["buy", "Needs buying"], ["all", "All products"], ["over", "Overstocked"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
         <select id="vf"><option value="">All vendors</option>${[...new Set(rows.map((p) => p.vendor?.name).filter(Boolean))].sort().map((x) => `<option ${x === vf ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
         <input id="q" placeholder="Search" style="width:200px" value="${esc(term)}"></div>
@@ -2630,6 +2627,7 @@ PAGES["purch-forecast"] = async (el) => {
     $("#vf").onchange = () => { vf = $("#vf").value; draw(); };
     $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); $("#q").focus(); }, 250);
     if ($("#bysku")) $("#bysku").onclick = uploadPoBySku;
+    needOrderBanner($("#nob-slot"));
     if ($("#po")) $("#po").onclick = async () => {
       const lines = [...sel].map((id) => { const p = rows.find((x) => x.id === id); return { productId: id, qty: q(p), vendorItemId: p.vendor?.itemId }; }).filter((l) => l.qty > 0);
       if (!lines.length) return toast("Enter quantities first.", true);
@@ -2655,6 +2653,7 @@ PAGES["purch-pos"] = async (el, params) => {
     const cnt = (s) => P.filter((p) => p.status === s).length;
     const openVal = P.filter((p) => open.includes(p.status)).reduce((a, p) => a + (p.subtotal || 0) - (p.received_value || 0), 0);
     el.innerHTML = header("Purchase orders", `${fmtN(P.length)} POs · ${fmtC(openVal)} still to receive on open POs`, canEdit() ? `<button id="inv">Upload invoice</button><button id="up">Upload POs</button><button id="upi">Upload PO items</button><button id="dl">Download CSV</button><button class="primary" id="new">New PO</button>` : `<button id="dl">Download CSV</button>`) + `
+      <div id="nob-slot"></div>
       <div class="card" style="padding:0 16px"><div class="tabs" style="margin:0">${[["open", "Open", P.filter((p) => open.includes(p.status)).length], ...["Draft", "Working", "Inbound", "Receiving", "Closed"].map((s) => [s, s, cnt(s)]), ["all", "All", P.filter((p) => p.status !== "Deleted").length], ["Deleted", "Deleted", cnt("Deleted")]]
         .map(([k, l, c]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l} <span class="faint">${c}</span></button>`).join("")}</div></div>
       <div class="card"><input id="q" placeholder="Search PO #, vendor, invoice, notes" style="width:300px" value="${esc(term)}"></div>
@@ -2679,6 +2678,7 @@ PAGES["purch-pos"] = async (el, params) => {
     $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); $("#q").focus(); }, 250);
     $("#dl").onclick = () => downloadCsv(`purchase-orders-${todayLA()}.csv`, ["PurchaseOrderId", "Vendor", "TotalItems", "TotalQty", "TotalRecievedQty", "SubTotal", "OtherCost", "ShippingCost", "Discount", "Status", "InvoiceNumber", "InvoiceDate", "DateCreated", "TotalReceivedValue", "SubmittedBy", "WharehouseName", "ExpectedOn", "Notes", "Balance", "AmountPaid"],
       list.map((p) => [p.id, p.vendor_name, p.total_items, p.total_qty, p.received_qty, p.subtotal, p.other_cost, p.shipping_cost, p.discount, p.status, p.invoice_number, p.invoice_date, p.created_at ? new Date(p.created_at).toISOString() : "", p.received_value, p.submitted_by, p.warehouse_name, p.expected_on, p.notes, round2c((p.subtotal || 0) - (p.amount_paid || 0)), p.amount_paid].map((x) => x ?? "")));
+    needOrderBanner($("#nob-slot"));
     if ($("#inv")) $("#inv").onclick = () => uploadInvoiceDialog(d.pos, null, async () => { d = await GET("/purch/pos"); draw(); });
     if ($("#up")) $("#up").onclick = () => uploadCsv("purchase_orders", "Purchase orders", async () => { d = await GET("/purch/pos"); draw(); });
     if ($("#upi")) $("#upi").onclick = () => uploadCsv("po_items", "PO items", async () => { d = await GET("/purch/pos"); draw(); });
@@ -3068,6 +3068,271 @@ function dropzone(z, accept, onFile) {
   z.ondragover = (e) => { e.preventDefault(); z.classList.add("over"); };
   z.ondragleave = () => z.classList.remove("over");
   z.ondrop = (e) => { e.preventDefault(); z.classList.remove("over"); onFile(e.dataTransfer.files[0]); };
+}
+
+// ======================================================================
+// SEND-TO-FBA LISTS
+// ======================================================================
+const SEND_COLORS = {
+  "Pending": ["#2a5bb5", "#fff"], "Boxing": ["#f8c9a8", "#5a2d0c"], "Labels printed": ["#c6dbe6", "#17394d"], "In Progress": ["#ddd0f2", "#3b2466"],
+  "Pallet": ["#11613a", "#fff"], "Need to order": ["#f6c6c6", "#7a1414"], "Ordered": ["#c8ebd1", "#14532d"], "Backordered": ["#7b3f12", "#fff"],
+  "Out Of Stock": ["#9b1c1c", "#fff"], "Issue": ["#e02424", "#fff"], "Other": ["#e5e7eb", "#374151"],
+};
+const STYLE_COLORS = { "Packing": ["#fbf1c4", "#5c4a05"], "Label Only": ["#d3ecd9", "#14532d"] };
+const sPill = (s) => { const [bg, fg] = SEND_COLORS[s] || ["#e5e7eb", "#374151"]; return `<span class="spill" style="background:${bg};color:${fg}">${esc(s)}</span>`; };
+const fmtP = (v) => v === null || v === undefined ? "—" : (Math.round(v * 10) / 10).toFixed(1);
+
+/** "Add to send list" from FBA inventory status: new list or an open one. */
+async function addToSendList(items, done) {
+  const d = await GET("/send/lists");
+  const open = d.lists.filter((l) => l.status === "open");
+  const today = new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric" });
+  const m = modal(`<h2>Add ${items.length} product${items.length === 1 ? "" : "s"} to a send list</h2>
+    <div class="stack">
+      <label class="opt-card"><input type="radio" name="sl" value="new" checked><div><b>New send list</b><div class="row" style="margin-top:6px"><input id="sl-n" value="${esc(today)}" style="width:200px"></div></div></label>
+      ${open.map((l) => `<label class="opt-card"><input type="radio" name="sl" value="${l.id}"><div><b>${esc(l.name)}</b><div class="small muted">${fmtN(l.lines)} lines · ${fmtN(l.units)} units · started ${new Date(l.created_at).toLocaleDateString("en-US")} by ${esc(l.created_by || "")}</div></div></label>`).join("")}
+    </div>
+    <p class="small muted">${fmtN(items.reduce((a, i) => a + i.qty, 0))} units. A SKU already on the chosen list gets its quantity added.</p>
+    <div class="foot"><button data-close>Cancel</button><button class="primary" id="sl-ok">Add to list</button></div>`);
+  $("#sl-ok", m.el).onclick = async () => {
+    const v = $("input[name=sl]:checked", m.el).value;
+    try {
+      const r = await api("POST", "/send/lists", v === "new" ? { name: $("#sl-n", m.el).value, items } : { listId: Number(v), items });
+      m.close(); toast(`${r.added} added${r.merged ? `, ${r.merged} merged` : ""}`); done && done(r); location.hash = `#/send?id=${r.id}`;
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+PAGES.send = async (el, params) => {
+  if (params.get("id")) return sendListPage(el, Number(params.get("id")));
+  const d = await GET("/send/lists");
+  let tab = "open";
+  const draw = () => {
+    const rows = d.lists.filter((l) => tab === "all" || l.status === tab);
+    el.innerHTML = header("Send lists", "Products to send to FBA — build the list, the warehouse packs it, then it becomes a shipment",
+      `<a class="btn" href="#/send-pack">Pack settings</a><a class="btn" href="#/inventory?f=low">From inventory status</a>${canShip() ? `<button class="primary" id="new">New list</button>` : ""}`) + `
+      <div class="card" style="padding:0 16px"><div class="tabs" style="margin:0">${[["open", "Open"], ["done", "Done"], ["all", "All"]].map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l} <span class="faint">${k === "all" ? d.lists.length : d.lists.filter((x) => x.status === k).length}</span></button>`).join("")}</div></div>
+      <div class="send-cards">${rows.map((l) => {
+        const tot = Object.values(l.byStatus).reduce((a, b) => a + b, 0) || 1;
+        return `<a class="card send-card" href="#/send?id=${l.id}"><div class="row between"><b style="font-size:16px">${esc(l.name)}</b>${l.status === "done" ? '<span class="badge good">Done</span>' : '<span class="badge info">Open</span>'}</div>
+          <div class="small muted">${fmtN(l.lines)} lines · ${fmtN(l.units)} units · ${new Date(l.created_at).toLocaleDateString("en-US")} · ${esc(l.created_by || "")}</div>
+          <div class="sbar">${d.statuses.filter((s) => l.byStatus[s]).map((s) => `<span title="${esc(s)}: ${l.byStatus[s]}" style="flex:${l.byStatus[s] / tot};background:${SEND_COLORS[s][0]}"></span>`).join("")}</div>
+          <div class="row small" style="flex-wrap:wrap;gap:4px">${d.statuses.filter((s) => l.byStatus[s]).map((s) => `${sPill(s)}<b>${l.byStatus[s]}</b>`).join(" ")}</div></a>`;
+      }).join("") || `<div class="card empty-state"><p>No ${tab === "all" ? "" : tab} send lists.</p></div>`}</div>`;
+    $$("[data-t]").forEach((b) => b.onclick = () => { tab = b.dataset.t; draw(); });
+    if ($("#new")) $("#new").onclick = async () => {
+      const name = new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric" });
+      try { const r = await api("POST", "/send/lists", { name, items: [] }); location.hash = `#/send?id=${r.id}`; } catch (e) { toast(e.message, true); }
+    };
+  };
+  draw();
+};
+
+async function sendListPage(el, id) {
+  let d = await GET(`/send/lists/${id}`);
+  let filt = "", term = "";
+  const sel = new Set();
+  const reload = async () => { d = await GET(`/send/lists/${id}`); draw(); };
+  const draw = () => {
+    const S = d.summary, items = d.items;
+    let rows = filt ? items.filter((i) => i.status === filt) : items;
+    if (term) rows = rows.filter((i) => `${i.sku} ${i.asin || ""} ${i.title} ${i.note || ""} ${i.fbaIds.join(" ")}`.toLowerCase().includes(term));
+    const open = d.list.status === "open";
+    const palPct = Math.min(100, S.pallets / S.maxPallets * 100);
+    el.innerHTML = header(`Send list · ${esc(d.list.name)}`, `${open ? '<span class="badge info">Open</span>' : '<span class="badge good">Done</span>'} · started ${new Date(d.list.created_at).toLocaleDateString("en-US")} by ${esc(d.list.created_by || "")}${d.settings.autoActive ? ' · <span title="Pending / Need to order / Ordered move by themselves from warehouse stock and open POs unless you pick a status by hand">auto statuses on</span>' : ""}`,
+      `<a class="btn" href="#/send">← Send lists</a><button id="print">Print details</button>${canShip() ? `<button id="dup">Duplicate</button>${open ? `<button id="close">Mark done</button>` : `<button id="reopen">Reopen</button>`}` : ""}${canEdit() && ["admin", "manager"].includes(state.me.role) ? `<button class="danger" id="del">Delete</button>` : ""}`) + `
+      <div class="card send-sum">
+        <div><div class="sm-k">Date</div><div class="sm-v">${esc(d.list.name)}</div></div>
+        <div><div class="sm-k">Total ASINs</div><div class="sm-v">${fmtN(S.asins)}</div></div>
+        <div><div class="sm-k">Total units</div><div class="sm-v">${fmtN(S.units)}</div></div>
+        <div><div class="sm-k">Total cases</div><div class="sm-v">${fmtN(S.cases, 1)}</div></div>
+        <div><div class="sm-k">No. of FBA IDs</div><div class="sm-v">${fmtN(S.fbaIds)}</div></div>
+        <div style="min-width:220px"><div class="sm-k">Pallet estimate</div><div class="sm-v ${S.over ? "bad" : ""}">${fmtP(S.pallets)} <span class="faint small">of ${S.maxPallets} max</span></div>
+          <div class="progress" style="height:7px;margin-top:4px"><div style="width:${palPct}%;background:${S.over ? "var(--bad)" : palPct > 85 ? "var(--warn)" : "var(--good)"}"></div></div>
+          ${S.noPallet ? `<div class="small warn" style="margin-top:3px">${S.noPallet} line${S.noPallet === 1 ? " has" : "s have"} no units-per-pallet — <a href="#/send-pack">set it</a></div>` : ""}</div>
+      </div>
+      ${S.over ? `<div class="banner bad"><div class="txt"><b>Over ${S.maxPallets} pallets.</b> This list needs about ${fmtP(S.pallets)} pallets — move some lines to another list (Duplicate) or lower quantities.</div></div>` : ""}
+      <div class="card"><div class="row between" style="flex-wrap:wrap;gap:10px">
+        <div class="row" style="flex-wrap:wrap;gap:6px"><button class="fchip ${!filt ? "on" : ""}" data-f="">All <b>${items.length}</b></button>${d.statuses.filter((s) => S.byStatus[s]).map((s) => `<button class="fchip ${filt === s ? "on" : ""}" data-f="${esc(s)}">${sPill(s)} <b>${S.byStatus[s]}</b></button>`).join("")}</div>
+        <input id="q" placeholder="Search SKU, ASIN, description, FBA ID" style="width:260px" value="${esc(term)}"></div>
+        ${canShip() && open ? `<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><div id="addpk" style="width:340px"></div><input id="addq" type="number" min="1" class="w-num" placeholder="qty"><button id="addgo">+ Add SKU</button></div>` : ""}</div>
+      <div class="card hidden" id="selbar" style="position:sticky;top:8px;z-index:20;border-color:var(--brand-2)"><div class="row between" style="flex-wrap:wrap;gap:8px">
+        <b id="selcount"></b>
+        <div class="row" style="gap:8px;flex-wrap:wrap">${canShip() ? `<select id="bulkst"><option value="">Set status…</option>${d.statuses.map((s) => `<option>${esc(s)}</option>`).join("")}<option value="auto">↺ Back to automatic</option></select>
+          ${d.openLists.length ? `<select id="mv"><option value="">Copy to list…</option>${d.openLists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("")}</select>` : ""}
+          <button class="primary" id="mkplan">Create FBA shipment →</button>` : ""}<button id="selclear">Clear</button></div></div></div>
+      <div class="card flush"><div class="tbl-wrap tall"><table class="t send-t"><thead><tr>
+        <th><input type="checkbox" id="all"></th><th class="n">Pallet</th><th>ASIN</th><th>SKU</th><th class="n">Qty</th><th class="n" title="Cases needed to pack the goods">Cases</th><th>Description</th><th>Style</th><th>Status</th><th>Notes / FBA ID</th><th class="n" title="Order of importance">Imp.</th><th class="n" title="Units sold, last 30 days">30 days</th><th>Products · stock</th><th></th></tr></thead><tbody>
+      ${rows.map((i) => {
+        const [sbg, sfg] = SEND_COLORS[i.status] || ["#eee", "#333"];
+        const [ybg, yfg] = STYLE_COLORS[i.style] || ["transparent", "inherit"];
+        return `<tr class="${sel.has(i.id) ? "sel" : ""}">
+          <td><input type="checkbox" data-s="${i.id}" ${sel.has(i.id) ? "checked" : ""}></td>
+          <td class="n">${i.pallets === null ? `<span class="faint" title="No units-per-pallet for this ASIN">—</span>` : fmtP(i.pallets)}</td>
+          <td class="small mono">${i.asin ? `<a href="https://www.amazon.com/dp/${esc(i.asin)}" target="_blank" rel="noopener">${esc(i.asin)}</a>` : ""}</td>
+          <td class="small"><b>${esc(i.sku)}</b>${i.fnsku ? `<div class="faint mono">${esc(i.fnsku)}</div>` : ""}</td>
+          <td class="n">${canShip() && open && !i.plan_id ? `<input class="w-num" type="number" min="1" data-q="${i.id}" value="${i.qty}">` : `<b>${fmtN(i.qty)}</b>`}</td>
+          <td class="n">${i.cases === null ? `<span class="faint" title="No units-per-case for this ASIN">—</span>` : fmtN(i.cases, i.cases % 1 ? 1 : 0)}</td>
+          <td class="small" style="max-width:300px"><div class="row" style="gap:8px">${thumb(i.image, 30)}<span>${esc(i.title)}</span></div></td>
+          <td>${canShip() && open ? `<select class="ssel" data-y="${i.id}" style="background:${ybg};color:${yfg}"><option value="">—</option>${d.styles.map((s) => `<option ${s === i.style ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>` : i.style ? `<span class="spill" style="background:${ybg};color:${yfg}">${esc(i.style)}</span>` : ""}</td>
+          <td>${canShip() && open ? `<select class="ssel" data-st="${i.id}" style="background:${sbg};color:${sfg}">${d.statuses.map((s) => `<option ${s === i.status ? "selected" : ""}>${esc(s)}</option>`).join("")}${i.status_manual ? `<option value="auto">↺ Automatic</option>` : ""}</select>` : sPill(i.status)}
+            ${!i.status_manual && d.settings.autoActive ? `<div class="tiny faint">auto</div>` : ""}</td>
+          <td class="small">${i.fbaIds.map((f) => `<a class="mono" href="#/shipping?fba=${esc(f)}">${esc(f)}</a>`).join("<br>")}${i.plan && !i.fbaIds.length ? `<a href="#/shipping?id=${i.plan.id}">Shipment draft</a>` : ""}
+            ${canShip() ? `<div class="note-edit" data-n="${i.id}" title="Click to edit">${i.note ? esc(i.note) : `<span class="faint">+ note</span>`}</div>` : esc(i.note || "")}</td>
+          <td class="n">${i.priority ?? ""}</td>
+          <td class="n">${fmtN(i.l30)}${i.daysLeft !== null ? `<div class="tiny ${i.daysLeft < 14 ? "bad" : "faint"}">${fmtN(i.daysLeft)}d left</div>` : ""}</td>
+          <td class="small">${i.parts.length ? i.parts.map((p) => `<div title="${esc(p.name)}: needs ${fmtN(p.need)} (${fmtN(p.per)} per unit)"><b>${esc(p.name)}</b> <span class="${p.onHand >= p.need ? "good" : "bad"}">${fmtN(p.need)} / ${fmtN(p.onHand)}</span>${p.onPo ? ' <span class="badge info" title="On an open PO">PO</span>' : ""}</div>`).join("") : `<a class="badge warn" href="#/inv-skus">not mapped</a>`}</td>
+          <td>${canShip() && open && !i.plan_id ? `<button class="sm danger" data-del="${i.id}" title="Remove line">×</button>` : ""}</td></tr>`;
+      }).join("") || `<tr><td colspan="14" class="empty">No lines${filt ? ` with status ${esc(filt)}` : ""}.</td></tr>`}</tbody></table></div></div>
+      <p class="small muted">Products column: units needed / units in the warehouse. Pallet and cases come from <a href="#/send-pack">Pack settings</a> (units per pallet and per case for each ASIN).</p>`;
+    // events
+    $$("[data-f]").forEach((b) => b.onclick = () => { filt = b.dataset.f; draw(); });
+    $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); const q = $("#q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
+    const upd = async (iid, patch) => { try { await api("POST", `/send/items/${iid}`, patch); await reload(); } catch (e) { toast(e.message, true); } };
+    $$("[data-st]").forEach((s) => s.onchange = () => upd(s.dataset.st, { status: s.value }));
+    $$("[data-y]").forEach((s) => s.onchange = () => upd(s.dataset.y, { style: s.value }));
+    $$("[data-q]").forEach((s) => s.onchange = () => upd(s.dataset.q, { qty: s.value }));
+    $$("[data-n]").forEach((x) => x.onclick = () => {
+      const it = items.find((i) => i.id === Number(x.dataset.n));
+      const m = modal(`<h2>Note — ${esc(it.sku)}</h2><textarea id="nv" rows="3" style="width:100%">${esc(it.note || "")}</textarea>
+        <label class="f" style="margin-top:8px">FBA shipment ID (if shipped outside this system)<input id="nf" value="${esc(it.fba_id || "")}" placeholder="FBA…"></label>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="nok">Save</button></div>`);
+      $("#nok", m.el).onclick = () => { m.close(); upd(it.id, { note: $("#nv", m.el).value, fbaId: $("#nf", m.el).value }); };
+    });
+    $$("[data-del]").forEach((b) => b.onclick = async () => { if (await confirmBox("Remove line?", "<p>The line is removed from this list.</p>", "Remove")) { await api("DELETE", `/send/items/${b.dataset.del}`); reload(); } });
+    const updSel = () => { $("#selbar").classList.toggle("hidden", !sel.size); $("#selcount").textContent = `${sel.size} line${sel.size === 1 ? "" : "s"} selected · ${fmtN(items.filter((i) => sel.has(i.id)).reduce((a, i) => a + i.qty, 0))} units`; };
+    $$("[data-s]").forEach((c) => c.onchange = () => { c.checked ? sel.add(Number(c.dataset.s)) : sel.delete(Number(c.dataset.s)); c.closest("tr").classList.toggle("sel", c.checked); updSel(); });
+    $("#all").onchange = () => { rows.forEach((i) => $("#all").checked ? sel.add(i.id) : sel.delete(i.id)); draw(); };
+    updSel();
+    $("#selclear").onclick = () => { sel.clear(); draw(); };
+    if ($("#bulkst")) $("#bulkst").onchange = async () => { const v = $("#bulkst").value; if (!v) return; try { await api("POST", "/send/items/bulk", { ids: [...sel], status: v }); toast(`${sel.size} lines → ${v === "auto" ? "automatic" : v}`); await reload(); } catch (e) { toast(e.message, true); } };
+    if ($("#mv")) $("#mv").onchange = async () => {
+      const lid = Number($("#mv").value); if (!lid) return;
+      const its = items.filter((i) => sel.has(i.id)).map((i) => ({ sku: i.sku, qty: i.qty, style: i.style, note: i.note }));
+      try { const r = await api("POST", `/send/lists/${lid}/add`, { items: its }); toast(`Copied ${r.added + r.merged} lines`); $("#mv").value = ""; } catch (e) { toast(e.message, true); }
+    };
+    if ($("#mkplan")) $("#mkplan").onclick = async () => {
+      const its = items.filter((i) => sel.has(i.id));
+      const done = its.filter((i) => i.plan_id);
+      if (done.length) return toast(`${done.length} selected line${done.length === 1 ? " is" : "s are"} already in a shipment.`, true);
+      const notReady = its.filter((i) => ["Need to order", "Ordered", "Backordered", "Out Of Stock", "Issue"].includes(i.status));
+      if (!await confirmBox("Create FBA shipment?", `<p>${its.length} lines · ${fmtN(its.reduce((a, i) => a + i.qty, 0))} units go into a new shipment plan. You'll pick warehouses, boxes and labels next.</p>${notReady.length ? `<div class="banner warn"><div class="txt">${notReady.length} of them are marked ${[...new Set(notReady.map((i) => i.status))].join(" / ")}.</div></div>` : ""}`, "Create shipment")) return;
+      try { const r = await api("POST", `/send/lists/${id}/plan`, { itemIds: [...sel] }); location.hash = `#/shipping?id=${r.planId}`; } catch (e) { toast(e.message, true); }
+    };
+    if ($("#addpk")) {
+      let pick = null;
+      picker($("#addpk"), { single: true, placeholder: "Search SKU, ASIN or title to add…", onChange: (x) => pick = x[0] || null });
+      $("#addgo").onclick = async () => {
+        if (!pick || !(Number($("#addq").value) > 0)) return toast("Pick a SKU and a quantity.", true);
+        try { await api("POST", `/send/lists/${id}/add`, { items: [{ sku: pick, qty: Number($("#addq").value) }] }); await reload(); } catch (e) { toast(e.message, true); }
+      };
+    }
+    if ($("#dup")) $("#dup").onclick = () => {
+      const today = new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric" });
+      const m = modal(`<h2>Duplicate list</h2><label class="f">New list name<input id="dn" value="${esc(today)}"></label>
+        <label class="chk" style="margin-top:10px"><input type="checkbox" id="dall"> Include lines already in a shipment</label>
+        <label class="chk"><input type="checkbox" id="dclose" checked> Mark “${esc(d.list.name)}” as done</label>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="dok">Duplicate</button></div>`);
+      $("#dok", m.el).onclick = async () => { try { const r = await api("POST", `/send/lists/${id}/duplicate`, { name: $("#dn", m.el).value, all: $("#dall", m.el).checked, closeOld: $("#dclose", m.el).checked }); m.close(); toast(`${r.lines} lines copied`); location.hash = `#/send?id=${r.id}`; } catch (e) { toast(e.message, true); } };
+    };
+    if ($("#close")) $("#close").onclick = async () => { await api("PUT", `/send/lists/${id}`, { status: "done" }); reload(); };
+    if ($("#reopen")) $("#reopen").onclick = async () => { await api("PUT", `/send/lists/${id}`, { status: "open" }); reload(); };
+    if ($("#del")) $("#del").onclick = async () => { if (await confirmBox("Delete this list?", `<p>${esc(d.list.name)} and its ${items.length} lines are deleted. Shipments already created stay.</p>`, "Delete")) { await api("DELETE", `/send/lists/${id}`); location.hash = "#/send"; } };
+    $("#print").onclick = async () => {
+      const w = window.open("", "_blank");
+      const logo = await fetch("/api/purch/logo").then((r) => r.ok ? r.blob() : null).then((bl) => bl && new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(bl); })).catch(() => null);
+      const pr = (filt ? items.filter((i) => i.status === filt) : items);
+      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Send list ${esc(d.list.name)}</title><style>
+        body{font:11.5px Arial,sans-serif;margin:18px;color:#17202e} .top{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #e3242b;padding-bottom:8px;margin-bottom:10px}
+        .top img{height:60px} h1{margin:0;font-size:20px} .sum{display:flex;gap:22px;margin:6px 0 10px} .sum b{font-size:14px}
+        table{border-collapse:collapse;width:100%} th{background:#f39a2b;color:#fff;text-align:left;padding:5px;font-size:10.5px} td{border-bottom:1px solid #ddd;padding:5px;vertical-align:top}
+        .n{text-align:right} .sp{display:inline-block;padding:1px 7px;border-radius:9px;font-size:10px} .box{display:inline-block;width:12px;height:12px;border:1.5px solid #333;border-radius:2px}
+        @media print{body{margin:8mm}}</style></head><body>
+        <div class="top"><div><h1>Products to send to FBA</h1><div>${esc(d.list.name)}${filt ? ` · ${esc(filt)} only` : ""} · printed ${new Date().toLocaleString("en-US")}</div></div>${logo ? `<img src="${logo}">` : ""}</div>
+        <div class="sum"><span>ASINs <b>${fmtN(S.asins)}</b></span><span>Units <b>${fmtN(S.units)}</b></span><span>Cases <b>${fmtN(S.cases, 1)}</b></span><span>Pallets <b>${fmtP(S.pallets)}</b></span><span>FBA IDs <b>${fmtN(S.fbaIds)}</b></span></div>
+        <table><thead><tr><th></th><th class="n">Pallet</th><th>ASIN</th><th>SKU</th><th class="n">Qty</th><th class="n">Cases</th><th>Description</th><th>Style</th><th>Status</th><th>Notes</th><th>Products</th></tr></thead><tbody>
+        ${pr.map((i) => { const [bg, fg] = SEND_COLORS[i.status] || ["#eee", "#333"]; const [ybg] = STYLE_COLORS[i.style] || ["transparent"]; return `<tr><td><span class="box"></span></td><td class="n">${i.pallets === null ? "" : fmtP(i.pallets)}</td><td>${esc(i.asin || "")}</td><td><b>${esc(i.sku)}</b></td><td class="n"><b>${fmtN(i.qty)}</b></td><td class="n">${i.cases === null ? "" : fmtN(i.cases, i.cases % 1 ? 1 : 0)}</td><td>${esc(i.title)}</td>
+          <td style="background:${ybg}">${esc(i.style || "")}</td><td><span class="sp" style="background:${bg};color:${fg}">${esc(i.status)}</span></td><td>${esc([...i.fbaIds, i.note || ""].filter(Boolean).join(" · "))}</td><td>${i.parts.map((p) => `${esc(p.name)} × ${fmtN(p.need)}`).join("<br>")}</td></tr>`; }).join("")}</tbody></table>
+        <script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
+      w.document.close();
+    };
+  };
+  draw();
+}
+
+PAGES["send-pack"] = async (el) => {
+  let rows = await GET("/send/pack"), term = "", f = "all";
+  const set = (await GET("/send/lists")).settings;
+  const draw = () => {
+    let list = rows;
+    if (f === "missing") list = list.filter((r) => !r.pallet_units || !r.case_units);
+    if (term) list = list.filter((r) => `${r.asin} ${r.title || ""} ${r.skus || ""}`.toLowerCase().includes(term));
+    el.innerHTML = header("Pack settings", "Per ASIN: style, units per case (for cases to pack) and units per pallet when ready packed (for the pallet estimate)",
+      `<a class="btn" href="#/send">← Send lists</a><button id="dl">Download CSV</button>${canShip() ? `<button id="up">Upload CSV</button>` : ""}`) + `
+      <div class="card"><div class="row between" style="flex-wrap:wrap;gap:10px"><div class="row"><div class="seg" id="seg">${[["all", "All"], ["missing", "Missing case or pallet"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
+        <input id="q" placeholder="Search ASIN, SKU, title" style="width:240px" value="${esc(term)}"></div>
+        ${["admin", "manager"].includes(state.me.role) ? `<div class="row small"><label class="row" style="gap:6px">Max pallets per send <input id="mp" type="number" class="w-num" value="${set.maxPallets}"></label>
+          <label class="row" style="gap:6px">Automatic statuses <select id="as"><option value="auto" ${set.autoStatus === null ? "selected" : ""}>When warehouse stock is counted</option><option value="1" ${set.autoStatus === true ? "selected" : ""}>Always on</option><option value="0" ${set.autoStatus === false ? "selected" : ""}>Off</option></select></label><button class="sm" id="sv">Save</button></div>` : ""}</div></div>
+      <div class="card flush" id="t"></div>`;
+    table($("#t"), [
+      { k: "asin", l: "ASIN", f: (r) => `<span class="mono">${esc(r.asin)}</span>` },
+      { k: "title", l: "Product", f: (r) => `<div class="small" style="max-width:380px">${esc(r.title || "")}</div><div class="tiny faint">${esc(r.skus || "")}</div>` },
+      { k: "style", l: "Style", f: (r) => canShip() ? `<select data-k="style" data-a="${r.asin}"><option value="">—</option>${["Packing", "Label Only"].map((s) => `<option ${s === r.style ? "selected" : ""}>${s}</option>`).join("")}</select>` : esc(r.style || "") },
+      { k: "case_units", l: "Units per case", n: 1, f: (r) => canShip() ? `<input class="w-num" type="number" step="any" data-k="caseUnits" data-a="${r.asin}" value="${r.case_units ?? ""}">` : fmtN(r.case_units) },
+      { k: "pallet_units", l: "Units per pallet", n: 1, f: (r) => canShip() ? `<input class="w-num" type="number" step="any" data-k="palletUnits" data-a="${r.asin}" value="${r.pallet_units ?? ""}">` : fmtN(r.pallet_units) },
+      { k: "priority", l: "Order of importance", n: 1, f: (r) => canShip() ? `<input class="w-num" type="number" data-k="priority" data-a="${r.asin}" value="${r.priority ?? ""}">` : (r.priority ?? "") },
+    ], list, { sort: "asin", dir: 1, after: (t) => $$("[data-a]", t).forEach((x) => x.onchange = async () => {
+      const r = rows.find((y) => y.asin === x.dataset.a);
+      const nv = { asin: r.asin, style: r.style, caseUnits: r.case_units, palletUnits: r.pallet_units, priority: r.priority, [x.dataset.k]: x.value };
+      try { await api("POST", "/send/pack", nv); Object.assign(r, { style: nv.style, case_units: nv.caseUnits === "" ? null : Number(nv.caseUnits), pallet_units: nv.palletUnits === "" ? null : Number(nv.palletUnits), priority: nv.priority === "" ? null : Number(nv.priority) }); toast("Saved"); } catch (e) { toast(e.message, true); }
+    }) });
+    $$("#seg button").forEach((b) => b.onclick = () => { f = b.dataset.f; draw(); });
+    $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); $("#q").focus(); }, 250);
+    $("#dl").onclick = () => downloadCsv(`pack-settings-${todayLA()}.csv`, ["ASIN", "Style", "UnitsPerCase", "UnitsPerPallet", "Priority", "Title", "SKUs"], rows.map((r) => [r.asin, r.style || "", r.case_units ?? "", r.pallet_units ?? "", r.priority ?? "", r.title || "", r.skus || ""]));
+    if ($("#up")) $("#up").onclick = () => uploadCsvTo("/send/pack/import", "Pack settings", ["ASIN", "Style", "UnitsPerCase", "UnitsPerPallet", "Priority"], async () => { rows = await GET("/send/pack"); draw(); });
+    if ($("#sv")) $("#sv").onclick = async () => { const v = $("#as").value; try { await api("PUT", "/send/settings", { maxPallets: $("#mp").value, autoStatus: v === "auto" ? null : v === "1" }); toast("Saved"); } catch (e) { toast(e.message, true); } };
+  };
+  draw();
+};
+
+/** Generic Add/Update CSV upload to any endpoint taking {csv, mode}. */
+function uploadCsvTo(path, label, cols, done) {
+  const m = modal(`<h2>Upload ${esc(label)}</h2><div class="stack">
+      <label class="opt-card"><input type="radio" name="um" value="add" checked><div><b>Add</b><div class="small muted">Only new rows are added; existing rows stay as they are.</div></div></label>
+      <label class="opt-card"><input type="radio" name="um" value="update"><div><b>Update</b><div class="small muted">New rows are added and existing rows are overwritten with the file's values.</div></div></label></div>
+    <p class="small muted">Columns: ${cols.map(esc).join(", ")} · <a href="javascript:void 0" id="um-t">Download template</a></p>
+    <div class="foot"><button data-close>Cancel</button><button class="primary" id="um-f">Choose file…</button></div>`);
+  $("#um-t", m.el).onclick = () => downloadCsv(`${label.toLowerCase().replace(/\W+/g, "-")}-template.csv`, cols, []);
+  $("#um-f", m.el).onclick = () => {
+    const mode = $("input[name=um]:checked", m.el).value;
+    const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".csv,.txt,text/csv";
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return; m.close();
+      try { const r = await api("POST", path, { csv: await f.text(), mode }); toast(`${label}: ${fmtN(r.added)} added · ${fmtN(r.updated)} updated · ${fmtN(r.skipped)} skipped`); done && done(r); }
+      catch (e) { toast(e.message, true); }
+    };
+    inp.click();
+  };
+}
+
+/** Owner side: lines the warehouse marked "Need to order" → straight into the PO-by-SKU screen. */
+async function needOrderBanner(slot) {
+  if (!slot || !canEdit()) return;
+  const rows = await GET("/send/need-order").catch(() => []);
+  const need = rows.filter((r) => r.status === "Need to order");
+  if (!rows.length) { slot.innerHTML = ""; return; }
+  slot.innerHTML = `<div class="banner warn"><div class="txt"><b>${need.length} send-list line${need.length === 1 ? "" : "s"} marked “Need to order”</b>${rows.length > need.length ? ` · ${rows.length - need.length} backordered / out of stock` : ""}
+    <div class="small" style="margin-top:4px">${rows.slice(0, 8).map((r) => `${sPill(r.status)} <b>${esc(r.sku)}</b> × ${fmtN(r.qty)} <a class="faint" href="#/send?id=${r.list_id}">${esc(r.list_name)}</a>${r.note ? ` <span class="faint">“${esc(r.note)}”</span>` : ""}`).join(" · ")}${rows.length > 8 ? ` · +${rows.length - 8} more` : ""}</div></div>
+    ${need.length ? `<button class="primary" id="nob">Order these →</button>` : ""}</div>`;
+  const b = $("#nob", slot);
+  if (b) b.onclick = async () => {
+    const csv = "SKU,Qty\n" + need.map((r) => `"${r.sku.replace(/"/g, '""')}",${r.qty}`).join("\n");
+    try {
+      poSkuData = { ...(await api("POST", "/purch/by-sku/preview", { csv })), file: "Send lists — Need to order" };
+      try { sessionStorage.setItem("mm-posku", JSON.stringify(poSkuData)); } catch {}
+      location.hash = "#/purch-by-sku";
+    } catch (e) { toast(e.message, true); }
+  };
 }
 
 boot();

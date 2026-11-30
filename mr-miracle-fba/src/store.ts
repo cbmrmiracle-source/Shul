@@ -10,6 +10,7 @@ import { DEFAULT_INV_SETTINGS, compareRanges, inventoryRows, priceAnalysis, prod
 import { currentImages, processImageJobs, queueImageJob, storeUpload } from "./images";
 import { invRoutes } from "./inventory_routes";
 import { InvError } from "./inventory";
+import { sendRoutes } from "./sendlists";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
 import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
@@ -385,9 +386,10 @@ export class Store extends DurableObject {
     const write = method !== "GET";
     if (write && me.role === "viewer") throw new HttpError(403, "View-only account.");
     if (me.role === "warehouse") {
-      const okRead = /^\/api\/(products|inventory|inv-errors|ship\/|labels\/|inv\/|purch\/)/.test(path);
+      const okRead = /^\/api\/(products|inventory|inv-errors|ship\/|labels\/|inv\/|purch\/|send\/)/.test(path);
       const okWrite = /^\/api\/ship\/(plans(\/\d+(\/items)?)?|parse|import|sync|fba\/[A-Z0-9]+)$/.test(path) || /^\/api\/ship\/plans\/\d+\/step$/.test(path)
-        || /^\/api\/inv\/(adjust|transfer)$/.test(path) || /^\/api\/purch\/pos\/\d+\/(receive|attach)$/.test(path) || /^\/api\/ship\/deduct(\/preview|\/undo)?$/.test(path);
+        || /^\/api\/inv\/(adjust|transfer)$/.test(path) || /^\/api\/purch\/pos\/\d+\/(receive|attach)$/.test(path) || /^\/api\/ship\/deduct(\/preview|\/undo)?$/.test(path)
+        || /^\/api\/send\/(items\/(\d+|bulk)|lists(\/\d+(\/(add|plan|duplicate))?)?|pack(\/import)?)$/.test(path);
       if (!write && !okRead) throw new HttpError(403, "Warehouse accounts can use Inventory and Shipping only.");
       if (write && !okWrite) throw new HttpError(403, "Warehouse accounts can't change this.");
       if (write && /\/step$/.test(path)) {
@@ -912,6 +914,8 @@ export class Store extends DurableObject {
 
     const inv = await invRoutes(this, request, path, method, q, body, who);
     if (inv !== undefined) return inv;
+    const snd = await sendRoutes(this, request, path, method, q, body, who, me.role);
+    if (snd !== undefined) return snd;
 
     throw new HttpError(404, "Not found");
   }
