@@ -12,7 +12,7 @@
   // Amazon access goes through the existing commerce-mcp Worker (same as review-requester)
   "services": [{ "binding": "COMMERCE", "service": "commerce-mcp" }],
   "kv_namespaces": [{ "binding": "IMAGES", "id": "4e9ef3c5a16c4847b70b1723e5b94311" }],
-  "triggers": { "crons": ["*/5 * * * *"] },
+  "triggers": { "crons": ["* * * * *"] },
   "vars": {
     "SELLER_ID": "ANEOVR6FCDPOY",
     "MARKETPLACE_ID": "ATVPDKIKX0DER",

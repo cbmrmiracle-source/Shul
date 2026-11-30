@@ -181,7 +181,7 @@ export async function financeTick(S: Store): Promise<string | false> {
   const part = S.setting("fin_partial", null);
   if (part && todo.includes(part.day)) { todo.splice(todo.indexOf(part.day), 1); todo.unshift(part.day); }
   if (!todo.length) return "up to date";
-  const perRun = Number(S.setting("fin_calls_per_run", 70)) || 70;
+  const perRun = Number(S.setting("fin_calls_per_run", 100)) || 100;
   let budget = perRun, done = 0;
   const t0 = Date.now();
   for (const d of todo) {
