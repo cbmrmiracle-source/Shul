@@ -117,11 +117,12 @@ export async function financeTick(S: Store): Promise<string | false> {
       done++;
     } catch (e: any) {
       if (e instanceof RateLimited) break;
-      S.log("finance", `${d}: ${e.message}`);
+      S.log("finance", `${d}: ${e.message}`); console.error("finance", d, e.message);
       S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,0,0,0)`, d, Date.now());
     }
   }
   S.setSetting("fin_progress", { remaining: todo.length - done, at: Date.now() });
+  console.log("finance", JSON.stringify({ done, remaining: todo.length - done, rows: S.one(`SELECT COUNT(*) c FROM fin_daily`).c }));
   return todo.length - done > 0 ? false : `${done} days synced`;
 }
 
