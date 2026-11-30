@@ -128,7 +128,7 @@ async function syncDay(S: Store, day: string, maxCalls: number): Promise<{ done:
   const part = S.setting("fin_partial", null);
   const agg: Agg = new Map(part && part.day === day ? part.agg : []);
   let token: string | undefined = part && part.day === day ? part.token : undefined, calls = 0, events = part && part.day === day ? part.events : 0;
-  const size = Number(S.setting("fin_page_size", 12)) || 12;
+  const size = Number(S.setting("fin_page_size", 16)) || 16;
   let more = true;
   while (more) {
     if (calls >= maxCalls) { S.setSetting("fin_partial", { day, token, agg: [...agg], events }); return { done: false, calls }; }
@@ -193,7 +193,7 @@ export async function financeTick(S: Store): Promise<string | false> {
   for (const d of todo) {
     if (budget < 2 || Date.now() - t0 > 230_000) break;
     try {
-      const r = await syncDay(S, d, budget);
+      const r = await syncDay(S, d, 400); // a day always finishes in one run (Amazon's page tokens don't survive until the next)
       budget -= r.calls;
       if (!r.done) break;
       done++;
