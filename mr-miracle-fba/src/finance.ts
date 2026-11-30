@@ -180,9 +180,11 @@ export async function financeTick(S: Store): Promise<string | false> {
   const part = S.setting("fin_partial", null);
   if (part && todo.includes(part.day)) { todo.splice(todo.indexOf(part.day), 1); todo.unshift(part.day); }
   if (!todo.length) return "up to date";
-  let budget = 28, done = 0;
+  const perRun = Number(S.setting("fin_calls_per_run", 70)) || 70;
+  let budget = perRun, done = 0;
+  const t0 = Date.now();
   for (const d of todo) {
-    if (budget < 2) break;
+    if (budget < 2 || Date.now() - t0 > 230_000) break;
     try {
       const r = await syncDay(S, d, budget);
       budget -= r.calls;
@@ -190,6 +192,7 @@ export async function financeTick(S: Store): Promise<string | false> {
       done++;
     } catch (e: any) {
       if (e instanceof RateLimited) break;
+      if (/CPU time/i.test(e.message)) { console.error("finance", d, "CPU limit — stopping this run"); S.setSetting("fin_calls_per_run", Math.max(8, Math.floor((perRun - budget) / 2) || 8)); break; }
       S.log("finance", `${d}: ${e.message}`); console.error("finance", d, e.message);
       S.run(`INSERT OR REPLACE INTO fin_days (day, fetched_at, tx, deferred, deferred_n) VALUES (?,?,-1,0,0)`, d, Date.now());
     }

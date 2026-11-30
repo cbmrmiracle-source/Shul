@@ -47,5 +47,6 @@ export default {
   // Cron keeps the scheduler alive (the Durable Object alarm does the actual work).
   async scheduled(_event: ScheduledEvent, env: any, ctx: ExecutionContext) {
     ctx.waitUntil(stub(env).fetch("https://internal/internal/cron"));
+    ctx.waitUntil(stub(env).fetch("https://internal/internal/finance"));
   },
 };

@@ -29,6 +29,7 @@ export class Store extends DurableObject {
   declare ctx: DurableObjectState;
   declare env: any;
   private budget = 0;
+  private finRunning = false;
   private secretsCache: Record<string, string> | null = null;
   private rulesCache: Map<number, Rule> | null = null;
 
@@ -242,7 +243,6 @@ export class Store extends DurableObject {
     await processImageJobs(this);
     await this.maybeSendSellerAlerts();
     await maybeSendFeeEmail(this);
-    await this.task("finance", 5 * MIN, () => financeTick(this), 0.8); // last: it may use the rest of the minute's Amazon calls
     if (this.due("cleanup", 24 * HOUR)) this.cleanup();
 
     return !!(this.offerQueue.size || this.one(`SELECT 1 x FROM price_queue WHERE status='pending' LIMIT 1`)
@@ -300,6 +300,14 @@ export class Store extends DurableObject {
     const url = new URL(request.url);
     await this.ensureAlarm(30_000);
     if (url.pathname === "/internal/cron") return Response.json({ ok: true });
+    if (url.pathname === "/internal/finance") {
+      // its own invocation (own CPU allowance), started by the 5-minute cron
+      if (this.finRunning || !this.amz.mode()) return Response.json({ ok: true, skipped: true });
+      this.finRunning = true;
+      try { const r = await financeTick(this); this.persistWrites(); return Response.json({ ok: true, r }); }
+      catch (e: any) { this.log("finance", e.message || String(e)); return Response.json({ ok: false }); }
+      finally { this.finRunning = false; }
+    }
     if (url.protocol === "https:" && this.publicOrigin() !== url.origin) { try { this.setSetting("public_origin", url.origin); } catch { /* limit */ } }
     try {
       const out = await this.route(request, url);
