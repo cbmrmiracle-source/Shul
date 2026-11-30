@@ -289,3 +289,11 @@ select.ssel option { background: var(--panel); color: var(--text); }
 .note-edit { cursor: pointer; border-radius: 4px; padding: 1px 2px; max-width: 200px; }
 .note-edit:hover { background: var(--panel-2); }
 .tiny { font-size: 10.5px; }
+
+/* ---- profit & loss ---- */
+table.pnl-t td, table.pnl-t th { white-space: nowrap; }
+table.pnl-t tr.tot td { border-top: 2px solid var(--line); background: var(--panel-2); font-weight: 600; }
+table.pnl-t tr.big td { font-size: 15px; }
+table.pnl-t tr.subrow td { font-size: 12.5px; color: var(--muted); background: var(--bg); }
+table.pnl-t .tw { display: inline-block; width: 16px; color: var(--faint); }
+table.pnl-t tr[data-tog]:hover td { background: var(--panel-2); }

@@ -202,22 +202,42 @@ export function importCsv(S: Store, kind: string, csv: string, user: string, mod
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`, id, ...vals, n(pick(o, "SubTotal")) - n(pick(o, "OtherCost")), now);
           cur ? updated++ : added++;
         } else if (kind === "po_items") {
-          const po = Math.round(n(pick(o, "PurchaseOrderId", "PoId", "PO")));
-          const pname = pick(o, "ProductName", "Product", "ItemName", "Product ID"), viname = pick(o, "VendorItemName", "VendorItem");
-          need(S.one(`SELECT 1 x FROM purchase_orders WHERE id=?`, po), `PO ${po} not found — import the PO list first`);
+          // accepts 9Yard's "PO detail list" (Vendor, PoNumber, Item, PurchaseQty, ReceivedQty, Cases, Price, PricePerCase, Discount, AdditionalCost)
+          const po = Math.round(n(pick(o, "PurchaseOrderId", "PoNumber", "PoId", "PO")));
+          if (!po) { skipped++; continue; }
+          const vname = pick(o, "Vendor", "VendorName").trim();
+          const pname = pick(o, "ProductName", "Product", "Product ID"), viname = pick(o, "VendorItemName", "VendorItem", "Item", "ItemName");
+          if (!S.one(`SELECT 1 x FROM purchase_orders WHERE id=?`, po)) {
+            // a PO newer than the PO list: create its header from the lines
+            const ven = S.one(`SELECT id, name FROM vendors WHERE name=?`, vname);
+            need(ven, `PO ${po}: vendor "${vname}" not found — import vendors first`);
+            S.run(`INSERT INTO purchase_orders (id, vendor_id, vendor_name, status, created_at, currency, imported, notes, updated_at) VALUES (?,?,?,?,?,'USD',1,?,?)`,
+              po, ven.id, ven.name, "Working", now, "Created from the PO detail import (not in the PO list)", now);
+          }
           if (!seenPo.has(po)) {
             seenPo.add(po);
-            const has = S.one(`SELECT COUNT(*) c FROM po_items WHERE po_id=?`, po).c;
+            if (S.one(`SELECT imported FROM purchase_orders WHERE id=?`, po)?.imported === 0) {
+              skipPo.add(po); // never touch a PO made in this system
+              if (errors.length < 15) errors.push(`PO ${po} was created in this system — its lines were left as they are`);
+            }
+            const has = skipPo.has(po) ? 0 : S.one(`SELECT COUNT(*) c FROM po_items WHERE po_id=?`, po).c;
             if (has && addOnly) skipPo.add(po); // add: POs that already have lines are left alone
             else if (has) { S.run(`DELETE FROM po_items WHERE po_id=?`, po); updated++; } // update: the file's lines replace the PO's lines
           }
           if (skipPo.has(po)) { skipped++; continue; }
-          const prod = S.one(`SELECT id FROM inv_products WHERE name=?`, pname) || S.one(`SELECT product_id id FROM vendor_items WHERE vendor_item_name=?`, viname);
-          const vi = prod ? S.one(`SELECT id FROM vendor_items WHERE product_id=? AND vendor_id=(SELECT vendor_id FROM purchase_orders WHERE id=?)`, prod.id, po) : null;
+          const poVendor = S.one(`SELECT vendor_id FROM purchase_orders WHERE id=?`, po)?.vendor_id;
+          // vendor item by this PO's vendor + item name, then by name alone, then the product by name
+          let vi = viname ? S.one(`SELECT id, product_id, case_qty FROM vendor_items WHERE vendor_id=? AND vendor_item_name=? ORDER BY active DESC LIMIT 1`, poVendor, viname) : null;
+          if (!vi && viname) { const c = S.all(`SELECT id, product_id, case_qty FROM vendor_items WHERE vendor_item_name=?`, viname); if (new Set(c.map((x) => x.product_id)).size === 1) vi = c[0]; }
+          let pid = vi?.product_id || S.one(`SELECT id FROM inv_products WHERE name=?`, pname || viname)?.id || null;
+          if (!vi && pid) vi = S.one(`SELECT id, product_id, case_qty FROM vendor_items WHERE product_id=? AND vendor_id=? LIMIT 1`, pid, poVendor);
+          if (!pid && errors.length < 15) errors.push(`Row ${i + 2}: PO ${po} item "${viname || pname}" isn't linked to a product (line kept, no FIFO cost)`);
+          const qty = n(pick(o, "Qty", "PurchaseQty", "Quantity", "QtyOrdered")), price = n(pick(o, "Price", "UnitPrice"));
+          const cases = n(pick(o, "Cases")), ppc = n(pick(o, "PricePerCase"));
+          const caseQty = nn(pick(o, "QtyPerCase", "CaseQty")) ?? (cases > 0 && qty > 0 ? Math.round(qty / cases * 1000) / 1000 : ppc > 0 && price > 0 ? Math.round(ppc / price) : vi?.case_qty ?? null);
           S.run(`INSERT INTO po_items (po_id, product_id, vendor_item_id, name, qty, case_qty, price, discount, extra_cost, received) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-            po, prod?.id || null, vi?.id || null, viname || pname, n(pick(o, "Qty", "Quantity", "QtyOrdered")), nn(pick(o, "QtyPerCase", "CaseQty")), n(pick(o, "Price", "UnitPrice")),
+            po, pid, vi?.id || null, viname || pname, qty, caseQty, price,
             n(pick(o, "Discount")), n(pick(o, "AdditionalCost", "ExtraCost")), n(pick(o, "Received", "QtyReceived", "ReceivedQty")));
-          recalcPo(S, po);
           added++;
         } else throw new InvError(`Unknown import type ${kind}`);
       } catch (e: any) {
@@ -226,6 +246,7 @@ export function importCsv(S: Store, kind: string, csv: string, user: string, mod
       }
     }
   });
+  if (kind === "po_items") S.ctx.storage.transactionSync(() => { for (const po of seenPo) recalcPo(S, po); });
   S.audit(user, `import.${kind}`, { added, updated, skipped });
   return { rows: rows.length, added, updated, skipped, errors };
 }
@@ -256,7 +277,7 @@ export function savePo(S: Store, b: any, user: string) {
     need(b.vendorId, "Pick a vendor.");
     const v = S.one(`SELECT name FROM vendors WHERE id=?`, b.vendorId);
     need(v, "Unknown vendor.");
-    id = Math.max(Number(S.one(`SELECT MAX(id) m FROM purchase_orders`).m || 0) + 1, 1000);
+    id = Math.max(Number(S.one(`SELECT MAX(id) m FROM purchase_orders WHERE id >= 5000`).m || 0) + 1, 5000); // 9Yard's numbers stay below 5000
     const wh = Number(b.warehouseId) || defaultWh(S);
     S.run(`INSERT INTO purchase_orders (id, vendor_id, vendor_name, status, warehouse_id, warehouse_name, created_at, submitted_by, currency, imported, updated_at, notes)
            VALUES (?,?,?,'Draft',?,?,?,?,'USD',0,?,?)`, id, b.vendorId, v.name, wh, S.one(`SELECT name FROM warehouses WHERE id=?`, wh)?.name || "", now, user, now, b.notes || "");

@@ -11,6 +11,7 @@ import { currentImages, processImageJobs, queueImageJob, storeUpload } from "./i
 import { invRoutes } from "./inventory_routes";
 import { InvError } from "./inventory";
 import { sendRoutes } from "./sendlists";
+import { applyFifoAvgCost, financeRoutes, financeTick, invalidateFifo } from "./finance";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
 import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
@@ -233,6 +234,8 @@ export class Store extends DurableObject {
       return `${asins.length} ASINs queued`;
     }, 0.97);
 
+    await this.task("finance", 5 * MIN, () => financeTick(this), 0.8);
+    await this.task("fifo_costs", 24 * HOUR, async () => `${applyFifoAvgCost(this)} product costs updated`, 0.8);
     await this.task("fba_shipments", 2 * HOUR, async () => (await syncShipments(this)) ? "synced" : false, 0.9);
     await this.task("ship_target", 5 * MIN, async () => { await runTargeting(this); return ""; }, 0.97);
     try { await processOfferBatch(this); } catch (e: any) { if (!(e instanceof RateLimited)) this.log("offers", e.message); }
@@ -912,10 +915,13 @@ export class Store extends DurableObject {
     }
     if (path === "/api/audit") { admin(); return this.all(`SELECT * FROM audit ORDER BY id DESC LIMIT 300`); }
 
+    if (write && /^\/api\/(inv|purch)\//.test(path)) invalidateFifo();
     const inv = await invRoutes(this, request, path, method, q, body, who);
     if (inv !== undefined) return inv;
     const snd = await sendRoutes(this, request, path, method, q, body, who, me.role);
     if (snd !== undefined) return snd;
+    const fin = await financeRoutes(this, request, path, method, q, body, who, me.role);
+    if (fin !== undefined) return fin;
 
     throw new HttpError(404, "Not found");
   }

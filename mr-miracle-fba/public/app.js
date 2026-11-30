@@ -241,11 +241,12 @@ const ICONS = {
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   doc: '<path d="M6 2h9l5 5v15H6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 12h8M9 16h8M14 2v6h6" fill="none" stroke="currentColor" stroke-width="2"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 5.5l1 1 2-2M4 11.5l1 1 2-2M4 17.5l1 1 2-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  money: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .8-3 2s1.3 1.7 3 2 3 .8 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6.5v11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   users: '<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" fill="none" stroke="currentColor" stroke-width="2"/>',
 };
 const NAV = [
   ["sec", "Overview"], ["dashboard", "Dashboard", "dash"],
-  ["sec", "Sales"], ["sales", "Sales analysis", "sales"], ["price", "Price vs sales", "price"], ["grid", "Daily grid", "grid"], ["compare", "Compare periods", "compare"],
+  ["sec", "Sales"], ["pnl", "Profit & loss", "money"], ["sales", "Sales analysis", "sales"], ["price", "Price vs sales", "price"], ["grid", "Daily grid", "grid"], ["compare", "Compare periods", "compare"], ["expenses", "Expenses", "doc"], ["fifo", "FIFO costs", "chart"],
   ["sec", "Pricing"], ["repricer", "Repricer", "repricer"], ["pricing", "Mr Miracle pricing", "tag"],
   ["sec", "Monitoring"], ["fees", "FBA fee changes", "fees"], ["sellers", "Seller count", "sellers"],
   ["sec", "FBA"], ["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["shipping", "Shipping", "truck"],
@@ -2913,7 +2914,7 @@ function uploadCsv(kind, label, done) {
 PAGES["inv-import"] = async (el) => {
   const steps = [["products", "Products", "9Yard: Products.csv"], ["vendors", "Vendors", "9Yard: Vendors.csv"], ["vendor_items", "Vendor items", "9Yard: Vendor_Items.csv"],
     ["mappings", "SKU mappings", "9Yard: Mappings.csv (Walmart rows are skipped for now)"], ["purchase_orders", "Purchase orders", "9Yard: purchase-order-list-download.csv"],
-    ["po_items", "Purchase order items", "PurchaseOrderId, ProductName / VendorItemName, Qty, Price, Received"]];
+    ["po_items", "Purchase order items (PO detail list)", "9Yard: po-detail-list.csv — the lines of every PO; drives FIFO cost of goods"]];
   const isAdmin = state.me.role === "admin";
   el.innerHTML = header("Uploads", "Bulk upload any list — choose Add (new rows only) or Update (overwrite existing rows) each time") + `
     <div class="card"><p class="small muted" style="margin-top:0">When loading everything for the first time, go top to bottom — each list needs the ones above it (vendor items need products and vendors, and so on). Stock quantities in files are ignored: stock comes from receiving and adjustments.</p>
@@ -3334,6 +3335,224 @@ async function needOrderBanner(slot) {
     } catch (e) { toast(e.message, true); }
   };
 }
+
+// ======================================================================
+// PROFIT & LOSS (NetYard-style)
+// ======================================================================
+const pct = (v, d = 1) => v === null || v === undefined || !isFinite(v) ? "—" : fmtN(v * 100, d) + "%";
+const PNL_FEE_GROUPS = ["selling_fees", "fba_fees", "refund_fees", "storage_fees", "inbound_fees", "account_fees", "other_fees", "reimburse"];
+PAGES.pnl = async (el) => {
+  let preset = "30", [from, to] = presetRange("30"), group = "day", view = "statement", skuTerm = "";
+  try { const s = JSON.parse(localStorage.getItem("mm-pnl") || "null"); if (s) ({ preset, from, to, group, view } = { ...{ preset, from, to, group, view }, ...s }); } catch {}
+  const open = new Set();
+  el.innerHTML = header("Profit & loss", "Every Amazon charge, FIFO cost of goods, advertising and your own expenses — pick any time frame",
+    `<a class="btn" href="#/expenses">Expenses</a><a class="btn" href="#/fifo">FIFO costs</a>${canEdit() ? `<button id="ads">Upload ads data</button>` : ""}<button id="csv">Export</button>`) + `
+    <div class="card"><div class="filters"><div class="row" id="rng"></div>
+      <label class="f">Group by<select id="grp">${[["day", "Day"], ["week", "Week"], ["month", "Month"], ["year", "Year"]].map(([k, l]) => `<option value="${k}" ${k === group ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <div class="seg" id="views" style="margin-left:auto">${[["statement", "Statement"], ["periods", "By period"], ["skus", "By product"], ["fees", "Every fee type"]].map(([k, l]) => `<button data-v="${k}" class="${k === view ? "on" : ""}">${l}</button>`).join("")}</div></div></div>
+    <div id="body"><div class="loading"><span class="spinner"></span></div></div>`;
+  let d = null;
+  const save = () => { try { localStorage.setItem("mm-pnl", JSON.stringify({ preset, from, to, group, view })); } catch {} };
+  const rc = rangeCtl($("#rng"), preset, (f, t) => { from = f; to = t; preset = $(".rp", $("#rng")).value; save(); load(); });
+  if (preset === "custom") rc.set(from, to);
+  $("#grp").onchange = () => { group = $("#grp").value; save(); load(); };
+  $$("#views button").forEach((b) => b.onclick = () => { view = b.dataset.v; $$("#views button").forEach((x) => x.classList.toggle("on", x === b)); save(); draw(); });
+  const load = async () => {
+    $("#body").innerHTML = `<div class="loading"><span class="spinner"></span></div>`;
+    try { d = await GET("/pnl" + qs({ from, to, group, compare: 1 })); draw(); }
+    catch (e) { $("#body").innerHTML = `<div class="banner bad"><div class="txt">${esc(e.message)}</div></div>`; }
+  };
+  const money = (v, strong) => `<span class="${v < 0 ? "bad" : v > 0 && strong ? "good" : ""}">${fmt$(v)}</span>`;
+  const delta = (cur, prev, invert) => { if (prev === null || prev === undefined || !isFinite(prev) || !prev) return ""; const ch = (cur - prev) / Math.abs(prev) * 100; return `<span class="small ${signCls(ch, invert)}">${fmtPct(ch, 0)}</span>`; };
+  const draw = () => {
+    if (!d) return;
+    const T = d.totals, Pv = d.previous?.totals || null, C = d.coverage;
+    const cov = [];
+    if (C.financeDays < C.days) cov.push(`<b>Amazon finance data:</b> ${fmtN(C.financeDays)} of ${fmtN(C.days)} days loaded${C.progress?.remaining ? ` — still loading history (${fmtN(C.progress.remaining)} days to go, about ${Math.ceil(C.progress.remaining / 6)} min)` : ""}.`);
+    if (C.deferred) cov.push(`<b>${fmt$(C.deferred)}</b> of recent sales is still deferred by Amazon (not released yet) and isn't counted until it is.`);
+    if (C.noCost.length) cov.push(`<b>No cost for ${C.noCost.length} SKU${C.noCost.length === 1 ? "" : "s"}</b> (${fmtN(C.noCost.reduce((a, x) => a + x.units, 0))} units) — not mapped to products, or no purchase found: ${C.noCost.slice(0, 6).map((x) => `<span class="mono">${esc(x.sku)}</span>`).join(", ")}${C.noCost.length > 6 ? "…" : ""}. <a href="#/inv-skus">Map them</a>.`);
+    if (!C.adDays && !d.categories.some((c) => c.g === "ads")) cov.push(`<b>No advertising data</b> for this period yet — upload the Sponsored Products “Advertised product” daily report (or we connect Amazon Ads directly).`);
+    const kp = (l, v, sub, cls = "") => `<div class="kpi"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${sub || ""}</div></div>`;
+    let html = `${cov.length ? `<div class="banner info"><div class="txt">${cov.join("<br>")}</div></div>` : ""}
+      <div class="grid g4" style="margin-bottom:12px">
+        ${kp("Net sales", fmt$0(T.netSales), `${fmtN(T.units)} units ${Pv ? "· " + delta(T.netSales, Pv.netSales) + " vs previous" : ""}`)}
+        ${kp("Gross profit", fmt$0(T.grossProfit), `${pct(T.grossMargin)} margin ${Pv ? "· " + delta(T.grossProfit, Pv.grossProfit) : ""}`, T.grossProfit < 0 ? "bad" : "")}
+        ${kp("Net profit", fmt$0(T.netProfit), `${pct(T.margin)} margin ${Pv ? "· " + delta(T.netProfit, Pv.netProfit) : ""}`, T.netProfit < 0 ? "bad" : "good")}
+        ${kp("ROI", pct(T.roi, 0), "net profit ÷ cost of goods")}
+      </div>
+      <div class="grid g4" style="margin-bottom:16px">
+        ${kp("Amazon fees", fmt$0(-T.amazonFees), `${pct(T.netSales ? -T.amazonFees / T.netSales : null)} of sales`)}
+        ${kp("Cost of goods (FIFO)", fmt$0(-T.cogs), `${pct(T.netSales ? -T.cogs / T.netSales : null)} of sales`)}
+        ${kp("Advertising", fmt$0(-T.ads), `TACoS ${pct(T.tacos)}`)}
+        ${kp("Refunds", fmt$0(-T.refunds), `${fmtN(T.refundUnits)} units · ${pct(T.refundRate)} of units`)}
+      </div>
+      <div class="card"><div class="card-h"><h2>${group === "day" ? "Daily" : group === "week" ? "Weekly" : group === "month" ? "Monthly" : "Yearly"} net sales &amp; profit</h2></div><div class="chart-box"><canvas id="pc"></canvas></div></div>`;
+    if (view === "statement") html += statement();
+    if (view === "periods") html += `<div class="card flush"><div class="tbl-wrap tall">${periodTable()}</div></div>`;
+    if (view === "skus") html += `<div class="card"><input id="sq" placeholder="Search SKU / title" style="width:260px" value="${esc(skuTerm)}"></div><div class="card flush" id="skt"></div>`;
+    if (view === "fees") html += feeTypes();
+    $("#body").innerHTML = html;
+    const P = d.periods, CC = COLORS();
+    chart($("#pc"), { data: { labels: P.map((p) => group === "day" || group === "week" ? dayShort(p.period) : p.period), datasets: [
+      { type: "bar", label: "Net profit", data: P.map((p) => p.netProfit), backgroundColor: P.map((p) => p.netProfit < 0 ? css("--bad") : css("--good")), order: 2 },
+      { type: "line", label: "Net sales", data: P.map((p) => p.netSales), borderColor: CC[0], backgroundColor: CC[0], tension: .25, pointRadius: P.length > 60 ? 0 : 2, order: 1 },
+      { type: "line", label: "Gross profit", data: P.map((p) => p.grossProfit), borderColor: CC[1], backgroundColor: CC[1], borderDash: [4, 3], tension: .25, pointRadius: 0, order: 1 }] },
+      options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom" }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmt$(c.raw)}` } } }, scales: { y: { ticks: { callback: (v) => fmt$0(v) } } } } });
+    $$("[data-tog]").forEach((r) => r.onclick = () => { const k = r.dataset.tog; open.has(k) ? open.delete(k) : open.add(k); draw(); });
+    if (view === "skus") skuTable();
+  };
+  const statement = () => {
+    const T = d.totals, Pv = d.previous?.totals || null;
+    const ns = T.netSales || 0, u = T.units || 0;
+    const cats = (g) => d.categories.filter((c) => c.g === g);
+    const row = (label, v, opts = {}) => `<tr class="${opts.cls || ""}" ${opts.tog ? `data-tog="${opts.tog}" style="cursor:pointer"` : ""}>
+      <td>${opts.tog ? `<span class="tw">${open.has(opts.tog) ? "▾" : "▸"}</span>` : ""}${opts.indent ? `<span style="padding-left:${opts.indent * 18}px"></span>` : ""}${label}</td>
+      <td class="n">${opts.strong ? `<b>${money(v, true)}</b>` : money(v)}</td><td class="n faint">${ns ? pct(v / ns) : ""}</td><td class="n faint">${u ? fmt$(v / u) : ""}</td>
+      <td class="n faint">${Pv && opts.pk ? fmt$(Pv[opts.pk]) : ""}</td></tr>`;
+    const sub = (g) => open.has(g) ? cats(g).map((c) => row(`<span title="${esc(c.cat)}">${esc(c.label)}</span> <span class="tiny faint">${esc(c.cat.split("|")[0])}</span>`, c.amount, { indent: 2, cls: "subrow" })).join("") : "";
+    const grp = (g, label, pk) => cats(g).length || T[g] ? row(`${label} <span class="tiny faint">${cats(g).length} type${cats(g).length === 1 ? "" : "s"}</span>`, T[g], { tog: g, indent: 1, pk: pk || g }) + sub(g) : "";
+    const expRows = open.has("exp") ? d.expenseCats.map((e) => row(esc(e.category), e.amount, { indent: 2, cls: "subrow" })).join("") : "";
+    return `<div class="card flush"><table class="t pnl-t"><thead><tr><th>${dayFmt(d.from)} – ${dayFmt(d.to)}</th><th class="n">Amount</th><th class="n">% of net sales</th><th class="n">Per unit</th><th class="n">${Pv ? `Previous ${dayShort(d.previous.from)}–${dayShort(d.previous.to)}` : ""}</th></tr></thead><tbody>
+      ${grp("sales", "Sales (product + shipping credits)")}${grp("promos", "Promotions & discounts")}${grp("refunds", "Refunds")}
+      ${row("Net sales", T.netSales, { cls: "tot", strong: true, pk: "netSales" })}
+      ${PNL_FEE_GROUPS.map((g) => grp(g, (d.groups.find((x) => x[0] === g) || [g, g])[1])).join("")}
+      ${row("Amazon fees & charges", T.amazonFees, { cls: "tot", pk: "amazonFees" })}
+      ${row(`Cost of goods sold (FIFO) <span class="tiny faint">${fmtN(T.units)} units</span>`, T.cogs, { indent: 1, pk: "cogs" })}
+      ${row("Gross profit", T.grossProfit, { cls: "tot big", strong: true, pk: "grossProfit" })}
+      ${grp("ads", "Advertising")}${!d.categories.some((c) => c.g === "ads") && T.ads ? row("Advertising (Amazon Ads upload)", T.ads, { indent: 1, pk: "ads" }) : ""}
+      ${row(`Indirect expenses <span class="tiny faint">${d.expenseCats.length} categor${d.expenseCats.length === 1 ? "y" : "ies"}</span>`, T.expenses, { tog: "exp", indent: 1, pk: "expenses" })}${expRows}
+      ${row("Net profit", T.netProfit, { cls: "tot big", strong: true, pk: "netProfit" })}
+      </tbody></table>
+      <div class="small muted" style="padding:10px 14px">Excluded: sales tax Amazon collects and remits (${fmt$(d.categories.filter((c) => c.g === "tax").reduce((a, c) => a + c.amount, 0))} net) and payouts to your bank. Money is counted on the day Amazon posts it. Click a line to see every fee type inside it.</div></div>`;
+  };
+  const LINES = [["netSales", "Net sales"], ["sales", "Sales"], ["promos", "Promotions"], ["refunds", "Refunds"], ["amazonFees", "Amazon fees"], ["cogs", "COGS (FIFO)"], ["grossProfit", "Gross profit"], ["ads", "Advertising"], ["expenses", "Expenses"], ["netProfit", "Net profit"], ["units", "Units"], ["margin", "Net margin"]];
+  const periodTable = () => `<table class="t pnl-t"><thead><tr><th>Line</th>${d.periods.map((p) => `<th class="n">${group === "day" || group === "week" ? dayShort(p.period) : p.period}</th>`).join("")}<th class="n">Total</th></tr></thead><tbody>
+    ${LINES.map(([k, l]) => `<tr class="${/Profit|netSales/.test(k) ? "tot" : ""}"><td><b>${l}</b></td>${d.periods.map((p) => `<td class="n">${k === "units" ? fmtN(p[k]) : k === "margin" ? pct(p[k]) : money(p[k])}</td>`).join("")}<td class="n"><b>${k === "units" ? fmtN(d.totals[k]) : k === "margin" ? pct(d.totals[k]) : money(d.totals[k])}</b></td></tr>`).join("")}</tbody></table>`;
+  const feeTypes = () => `<div class="card flush"><div class="card-h"><h2>Every charge type in this period (${d.categories.length})</h2></div>
+    <table class="t"><thead><tr><th>Counted as</th><th>Fee / charge</th><th>Amazon category</th><th class="n">Lines</th><th class="n">Amount</th></tr></thead><tbody>
+    ${d.categories.map((c) => `<tr><td><span class="badge ${c.g === "tax" || c.g === "payout" ? "" : c.amount < 0 ? "warn" : "good"}">${esc((d.groups.find((x) => x[0] === c.g) || [c.g, c.g])[1])}</span></td><td><b>${esc(c.label)}</b></td><td class="mono tiny">${esc(c.cat)}</td><td class="n">${fmtN(c.n)}</td><td class="n">${money(c.amount)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No Amazon finance data in this period yet.</td></tr>`}</tbody></table></div>`;
+  const skuTable = () => {
+    const rows = skuTerm ? d.skus.filter((s) => `${s.sku} ${s.title} ${s.asin}`.toLowerCase().includes(skuTerm)) : d.skus;
+    table($("#skt"), [
+      { k: "sku", l: "Product", f: (s) => s.sku === "(account level)" ? `<b>Account-level charges</b><div class="small faint">storage, subscription, inbound & other fees not tied to one SKU</div>` : prodCell(s), cls: "prod" },
+      { k: "units", l: "Units", n: 1, f: (s) => fmtN(s.units) },
+      { k: "netSales", l: "Net sales", n: 1, f: (s) => fmt$(s.netSales) },
+      { k: "amazonFees", l: "Amazon fees", n: 1, f: (s) => money(s.amazonFees) },
+      { k: "cogs", l: "COGS", n: 1, f: (s) => money(s.cogs) },
+      { k: "grossProfit", l: "Gross profit", n: 1, f: (s) => money(s.grossProfit, true) },
+      { k: "ads", l: "Ads", n: 1, f: (s) => s.ads ? money(s.ads) : "—" },
+      { k: "netProfit", l: "Net profit", n: 1, f: (s) => `<b>${money(s.netProfit, true)}</b>` },
+      { k: "margin", l: "Margin", n: 1, f: (s) => `<span class="${signCls(s.margin)}">${pct(s.margin)}</span>` },
+      { k: "roi", l: "ROI", n: 1, f: (s) => pct(s.roi, 0) },
+      { k: "perUnit", l: "Profit / unit", n: 1, f: (s) => fmt$(s.perUnit) },
+      { k: "refundUnits", l: "Refunded", n: 1, f: (s) => s.refundUnits ? fmtN(s.refundUnits) : "" },
+    ], rows, { sort: "netProfit" });
+    $("#sq").oninput = debounce(() => { skuTerm = $("#sq").value.toLowerCase(); skuTable(); }, 250);
+  };
+  $("#csv").onclick = () => {
+    if (!d) return;
+    if (view === "skus") return downloadCsv(`profit-by-product-${d.from}-${d.to}.csv`, ["SKU", "ASIN", "Title", "Units", "NetSales", "AmazonFees", "COGS", "GrossProfit", "Ads", "NetProfit", "Margin", "ROI", "RefundedUnits"],
+      d.skus.map((s) => [s.sku, s.asin, s.title, s.units, s.netSales, s.amazonFees, s.cogs, s.grossProfit, s.ads, s.netProfit, s.margin === null ? "" : Math.round(s.margin * 1000) / 10, s.roi === null ? "" : Math.round(s.roi * 1000) / 10, s.refundUnits]));
+    if (view === "fees") return downloadCsv(`amazon-charges-${d.from}-${d.to}.csv`, ["Group", "Charge", "AmazonCategory", "Lines", "Amount"], d.categories.map((c) => [c.g, c.label, c.cat, c.n, c.amount]));
+    downloadCsv(`pnl-${d.from}-${d.to}.csv`, ["Period", ...LINES.map((x) => x[1])], [...d.periods.map((p) => [p.period, ...LINES.map(([k]) => p[k] ?? "")]), ["Total", ...LINES.map(([k]) => d.totals[k] ?? "")]]);
+  };
+  if ($("#ads")) $("#ads").onclick = () => {
+    const m = modal(`<h2>Upload advertising data</h2>
+      <p class="small">In Amazon Ads: <b>Reports → Create report → Sponsored Products → Advertised product</b>, time unit <b>Daily</b>, any date range → download the CSV/XLSX (save as CSV) and upload it here. Spend is taken per day and per SKU. Uploading the same days again replaces them.</p>
+      <p class="small muted">Columns used: Date, Advertised SKU, Spend, 7 Day Total Sales, 7 Day Total Orders, Clicks, Impressions.</p>
+      <div id="adsum" class="small"></div><div class="foot"><button data-close>Close</button><button class="primary" id="adf">Choose file…</button></div>`);
+    GET("/ads/summary").then((r) => { if (r.length) $("#adsum", m.el).innerHTML = `<b>Already loaded:</b> ` + r.slice(0, 12).map((x) => `${x.month}: ${fmt$0(x.spend)}`).join(" · "); }).catch(() => {});
+    $("#adf", m.el).onclick = () => {
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".csv,.txt";
+      inp.onchange = async () => { try { const r = await api("POST", "/ads/import", { csv: await inp.files[0].text() }); m.close(); toast(`Ads: ${r.days} days (${r.from} → ${r.to}) · ${fmt$(r.spend)} spend`); load(); } catch (e) { toast(e.message, true); } };
+      inp.click();
+    };
+  };
+  load();
+};
+
+// ---------------- expenses ----------------
+PAGES.expenses = async (el) => {
+  let d = await GET("/expenses");
+  const REP = { once: "One-off", daily: "Every day", weekly: "Every week", monthly: "Every month", yearly: "Every year", spread: "Monthly, spread across the days" };
+  const draw = () => {
+    const monthly = d.expenses.filter((e) => !e.end_day || e.end_day >= todayLA()).reduce((a, e) => a + (e.repeat === "monthly" || e.repeat === "spread" ? e.amount : e.repeat === "weekly" ? e.amount * 52 / 12 : e.repeat === "daily" ? e.amount * 30.4 : e.repeat === "yearly" ? e.amount / 12 : 0), 0);
+    el.innerHTML = header("Indirect expenses", "Costs outside Amazon — trucks, rent, wages, software… They come off gross profit in Profit & loss",
+      `<a class="btn" href="#/pnl">← Profit & loss</a><button id="dl">Export</button>${canEdit() ? `<button class="primary" id="new">Add expense</button>` : ""}`) + `
+      <div class="grid g3" style="margin-bottom:16px"><div class="kpi"><div class="l">Recurring per month</div><div class="v">${fmt$0(monthly)}</div><div class="s">current recurring expenses</div></div>
+        <div class="kpi"><div class="l">Expenses</div><div class="v">${fmtN(d.expenses.length)}</div><div class="s">${fmtN(d.expenses.filter((e) => e.repeat !== "once").length)} recurring</div></div></div>
+      <div class="card flush" id="t"></div>`;
+    table($("#t"), [
+      { k: "name", l: "Expense", f: (e) => `<b>${esc(e.name)}</b>${e.note ? `<div class="small faint">${esc(e.note)}</div>` : ""}` },
+      { k: "category", l: "Category", f: (e) => `<span class="badge">${esc(e.category || "")}</span>` },
+      { k: "amount", l: "Amount", n: 1, f: (e) => `<b>${fmt$(e.amount)}</b>` },
+      { k: "repeat", l: "How often", f: (e) => esc(REP[e.repeat] || e.repeat) },
+      { k: "start_day", l: "From", f: (e) => dayFmt(e.start_day) },
+      { k: "end_day", l: "Until", f: (e) => e.repeat === "once" ? "" : e.end_day ? dayFmt(e.end_day) : `<span class="faint">ongoing</span>` },
+      { k: "e", l: "", noSort: 1, f: (e) => canEdit() ? `<button class="sm" data-e="${e.id}">Edit</button> <button class="sm danger" data-x="${e.id}">×</button>` : "" },
+    ], d.expenses, { sort: "start_day", empty: "No expenses yet — add trucking, rent, wages, software and anything else you pay outside Amazon.",
+      after: (t) => { $$("[data-e]", t).forEach((b) => b.onclick = () => edit(d.expenses.find((e) => e.id === Number(b.dataset.e)))); $$("[data-x]", t).forEach((b) => b.onclick = async () => { if (await confirmBox("Delete expense?", "", "Delete")) { await api("DELETE", `/expenses/${b.dataset.x}`); d = await GET("/expenses"); draw(); } }); } });
+    if ($("#new")) $("#new").onclick = () => edit({});
+    $("#dl").onclick = () => downloadCsv("expenses.csv", ["Name", "Category", "Amount", "Repeat", "From", "Until", "Note"], d.expenses.map((e) => [e.name, e.category, e.amount, e.repeat, e.start_day, e.end_day || "", e.note || ""]));
+  };
+  const edit = (e) => {
+    const m = modal(`<h2>${e.id ? "Edit expense" : "Add expense"}</h2><div class="form-grid">
+      <label class="f" style="grid-column:span 2">Name<input id="x-n" value="${esc(e.name || "")}" placeholder="e.g. Truck to Amazon, Warehouse rent"></label>
+      <label class="f">Category<input id="x-c" list="x-cl" value="${esc(e.category || "")}"><datalist id="x-cl">${d.categories.map((c) => `<option>${esc(c)}</option>`).join("")}</datalist></label>
+      <label class="f">Amount ($)<input id="x-a" type="number" step="0.01" value="${e.amount ?? ""}"></label>
+      <label class="f">How often<select id="x-r">${Object.entries(REP).map(([k, l]) => `<option value="${k}" ${k === (e.repeat || "once") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label class="f">Date / starting<input id="x-s" type="date" value="${e.start_day || todayLA()}"></label>
+      <label class="f">Until (optional)<input id="x-e" type="date" value="${e.end_day || ""}"></label>
+      <label class="f" style="grid-column:1/-1">Note<input id="x-no" value="${esc(e.note || "")}"></label></div>
+      <p class="small muted">“Every month” books the amount on the same date each month. “Spread” divides each month's amount evenly over its days, so short date ranges get their share.</p>
+      <div class="foot"><button data-close>Cancel</button><button class="primary" id="x-ok">Save</button></div>`, true);
+    $("#x-ok", m.el).onclick = async () => {
+      try { await api("POST", "/expenses", { id: e.id, name: $("#x-n", m.el).value, category: $("#x-c", m.el).value, amount: $("#x-a", m.el).value, repeat: $("#x-r", m.el).value, startDay: $("#x-s", m.el).value, endDay: $("#x-e", m.el).value, note: $("#x-no", m.el).value }); m.close(); toast("Saved"); d = await GET("/expenses"); draw(); }
+      catch (err) { toast(err.message, true); }
+    };
+  };
+  draw();
+};
+
+// ---------------- FIFO costs ----------------
+PAGES.fifo = async (el) => {
+  let d = await GET("/fifo"), term = "";
+  const draw = () => {
+    const list = (term ? d.products.filter((p) => `${p.name} ${p.title || ""}`.toLowerCase().includes(term)) : d.products).filter((p) => p.fifoQty || p.costToday !== null);
+    const val = d.products.reduce((a, p) => a + p.fifoValue, 0);
+    el.innerHTML = header("FIFO costs", `Cost of goods from what you actually paid on purchase orders, oldest units sold first · ${fmtN(d.layers)} received PO lines · sales history from ${dayFmt(d.start)}`,
+      `<a class="btn" href="#/pnl">← Profit & loss</a>${["admin", "manager"].includes(state.me.role) ? `<button id="set">Settings</button><button class="primary" id="apply">Update product average costs</button>` : ""}<button id="dl">Export</button>`) + `
+      <div class="grid g3" style="margin-bottom:16px"><div class="kpi"><div class="l">Units still in stock (FIFO)</div><div class="v">${fmtN(d.products.reduce((a, p) => a + p.fifoQty, 0))}</div><div class="s">bought − sold, all locations</div></div>
+        <div class="kpi"><div class="l">Value at FIFO cost</div><div class="v">${fmt$0(val)}</div><div class="s">what those units cost you</div></div>
+        <div class="kpi"><div class="l">Sold more than bought</div><div class="v">${fmtN(d.products.filter((p) => p.uncovered).length)}</div><div class="s">products — priced at the nearest purchase</div></div></div>
+      <div class="card"><input id="q" placeholder="Search product" style="width:260px" value="${esc(term)}"></div><div class="card flush" id="t"></div>
+      <p class="small muted">Each received PO line is a cost layer: unit price + its share of the PO's shipping/other costs − discounts, dated when it arrived. Units sold (all SKUs, kits split into their parts) use up the oldest layers first. Before sales history starts, only the newest purchases covering the first ${d.openingDays} days of sales count as opening stock.</p>`;
+    table($("#t"), [
+      { k: "name", l: "Product", f: (p) => prodCell({ sku: p.name, title: p.title, image: p.image }), cls: "prod" },
+      { k: "fifoQty", l: "Units left", n: 1, f: (p) => fmtN(p.fifoQty) },
+      { k: "fifoAvg", l: "FIFO avg cost", n: 1, f: (p) => fmtC(p.fifoAvg) },
+      { k: "costToday", l: "Cost of next unit sold", n: 1, f: (p) => `<b>${fmtC(p.costToday)}</b>` },
+      { k: "avg_cost", l: "Product avg cost now", n: 1, f: (p) => `<span class="${p.fifoAvg && Math.abs(p.avg_cost - p.fifoAvg) > 0.0005 ? "warn" : ""}">${fmtC(p.avg_cost)}</span>` },
+      { k: "fifoValue", l: "Value", n: 1, f: (p) => fmtC(p.fifoValue) },
+      { k: "uncovered", l: "Sold beyond purchases", n: 1, f: (p) => p.uncovered ? `<span class="badge warn">${fmtN(p.uncovered)}</span>` : "" },
+      { k: "l", l: "", noSort: 1, f: (p) => `<button class="sm" data-l="${p.id}">Layers</button>` },
+    ], list, { sort: "fifoValue", after: (t) => $$("[data-l]", t).forEach((b) => b.onclick = async () => {
+      const p = d.products.find((x) => x.id === Number(b.dataset.l));
+      const L = await GET("/fifo/layers?product=" + p.id);
+      modal(`<h2>Purchases — ${esc(p.name)}</h2><div class="tbl-wrap" style="max-height:60vh"><table class="t"><thead><tr><th>PO</th><th>Vendor</th><th>Status</th><th>Date</th><th class="n">Ordered</th><th class="n">Received</th><th class="n">Price</th></tr></thead><tbody>
+        ${L.map((x) => `<tr><td><a href="#/purch-pos?id=${x.po}">${x.po}</a></td><td>${esc(x.vendor_name || "")}</td><td>${esc(x.status)}</td><td class="small">${x.received_at ? new Date(x.received_at).toLocaleDateString("en-US") : esc(x.expected_on || (x.created_at ? new Date(x.created_at).toLocaleDateString("en-US") : ""))}</td><td class="n">${fmtN(x.qty)}</td><td class="n">${fmtN(x.received)}</td><td class="n">${fmtC(x.price)}</td></tr>`).join("")}</tbody></table></div><div class="foot"><button data-close>Close</button></div>`, true);
+    }) });
+    $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); $("#q").focus(); }, 250);
+    $("#dl").onclick = () => downloadCsv("fifo-costs.csv", ["Product", "UnitsLeft", "FifoAvgCost", "NextUnitCost", "Value", "SoldBeyondPurchases"], d.products.map((p) => [p.name, p.fifoQty, p.fifoAvg ?? "", p.costToday ?? "", p.fifoValue, p.uncovered]));
+    if ($("#apply")) $("#apply").onclick = async () => { const r = await api("POST", "/fifo/apply"); toast(`${r.updated} product costs updated`); d = await GET("/fifo"); draw(); };
+    if ($("#set")) $("#set").onclick = () => {
+      const m = modal(`<h2>FIFO settings</h2><label class="f">Opening stock: days of sales covered by purchases made before the sales history starts<input id="od" type="number" value="${d.openingDays}"></label>
+        <p class="small muted">Amazon's order history goes back about 2 years; purchases older than that are mostly sold already. This keeps only the newest of them as opening stock.</p><div class="foot"><button data-close>Cancel</button><button class="primary" id="ok">Save</button></div>`);
+      $("#ok", m.el).onclick = async () => { await api("PUT", "/fifo/settings", { openingDays: $("#od", m.el).value }); m.close(); d = await GET("/fifo"); draw(); };
+    };
+  };
+  draw();
+};
 
 boot();
 })();
