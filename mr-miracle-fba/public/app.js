@@ -2128,7 +2128,8 @@ PAGES.settings = async (el) => {
           <div class="form-grid"><label class="f">Alert email(s)<input id="k-to" value="${esc(d.alertEmails.join(", "))}" placeholder="defaults to the Gmail address"></label>
           <label class="f">Your time zone (for email times)<select id="k-tz">${["America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London", "Asia/Jerusalem"].map((z) => `<option ${z === d.timezone ? "selected" : ""}>${z}</option>`).join("")}</select></label></div>
           <div class="row" style="margin-top:10px"><button class="primary" id="save-em">Save</button><button id="test-em">Send test email</button></div>` : ""}
-      </div></div>
+      </div>
+      <div class="card" id="ads-card"><h2>Amazon Ads</h2><div class="small muted">Loading…</div></div></div>
     </div>
     <div data-p="sync" class="hidden">
       ${d.storage ? `<div class="card"><h2>Cloudflare storage today</h2><div class="progress"><div style="width:${Math.min(100, d.storage.writesToday / d.storage.budget * 100)}%"></div></div>
@@ -2167,6 +2168,7 @@ PAGES.settings = async (el) => {
   });
   $$("[data-sync]").forEach((b) => b.onclick = async () => { await api("POST", "/system/sync", { task: b.dataset.sync }); toast("Started — refresh in a minute to see results."); });
   if (d.isAdmin) {
+    adsCard($("#ads-card"), d);
     $("#save-mcp").onclick = async () => { const v = $("#k-mcp").value.trim(); if (!v) return toast("Paste the secret first.", true); await api("PUT", "/system/connections", { COMMERCE_MCP_SECRET: v }); toast("Saved — testing…"); setTimeout(() => $("#test-amz").click(), 300); };
     $("#test-amz").onclick = async () => { try { const r = await api("POST", "/system/test-amazon"); toast(`Amazon connected ✓ (${(r.marketplaces || []).join(", ")})`); route(); } catch (e) { toast(e.message, true); } };
     $("#save-em").onclick = async () => {
@@ -3576,6 +3578,45 @@ async function nySyncBanner(slot, onDone) {
   if (active) setTimeout(() => { if (document.body.contains(slot)) nySyncBanner(slot, onDone); }, 20000);
   else if (slot.dataset.was === "active") onDone && onDone();
   slot.dataset.was = active ? "active" : "";
+}
+
+/** Settings → Connections: Amazon Ads (separate login from Seller Central). */
+async function adsCard(el, d) {
+  if (!el) return;
+  const msg = new URLSearchParams(location.hash.split("?")[1] || "").get("ads");
+  if (msg) { toast(msg === "connected" ? "Amazon Ads connected" : msg, msg !== "connected"); history.replaceState(null, "", "#/settings"); }
+  const st = await GET("/ads/status").catch(() => null);
+  if (!st) { el.innerHTML = "<h2>Amazon Ads</h2><p class='small muted'>Not available.</p>"; return; }
+  const sec = d.secrets, isAdmin = d.isAdmin;
+  const stB = (k) => sec[k] === "worker-secret" ? '<span class="badge good">set (Worker secret)</span>' : sec[k] ? '<span class="badge good">set</span>' : '<span class="badge">not set</span>';
+  const cb = `${location.origin}/api/ads/callback`;
+  el.innerHTML = `<h2>Amazon Ads</h2>
+    <p class="row"><span class="dot ${st.connected && st.profile ? "good" : "bad"}"></span><b>${st.connected ? (st.profile ? `Connected — ${esc(st.profile.name || "profile")} (${esc(st.profile.countryCode || "")} ${esc(st.profile.type || "")})` : "Connected — pick a profile") : "Not connected"}</b></p>
+    ${st.range?.n ? `<p class="small">Ad data from ${dayFmt(st.range.a)} to ${dayFmt(st.range.b)} · ${fmt$0(st.range.spend)} spend${st.last ? ` · last pull ${dt(st.last.at)}` : ""}${st.jobs?.length ? ` · ${st.jobs.length} report${st.jobs.length === 1 ? "" : "s"} being prepared by Amazon` : ""}</p>` : st.connected ? `<p class="small muted">${st.jobs?.length ? `Amazon is preparing ${st.jobs.length} reports (a few minutes)…` : "First pull starts within an hour."}</p>` : ""}
+    <details ${st.hasKeys ? "" : "open"}><summary class="small"><b>One-time setup</b> (about 10 minutes, plus Amazon's approval)</summary><ol class="small" style="padding-left:18px;line-height:1.6">
+      <li>At <b>advertising.amazon.com → Tools/Partner Network → API</b> (or <span class="mono">advertising.amazon.com/API/docs</span> → “Onboarding”), apply for <b>Amazon Ads API</b> access for your advertising account. Approval usually takes a few days.</li>
+      <li>At <b>developer.amazon.com → Login with Amazon → Create a new security profile</b> (name it “Mr Miracle FBA System”). In its <b>Web Settings</b>, add this <b>Allowed Return URL</b>:<br><span class="mono" style="user-select:all">${esc(cb)}</span></li>
+      <li>Copy that security profile's <b>Client ID</b> and <b>Client Secret</b> into the boxes below and Save (give Amazon the same Client ID on the API application).</li>
+      <li>Click <b>Connect Amazon Ads</b>, sign in with the account that runs your ads and allow access.</li></ol>
+      <p class="small muted">After that, the system pulls daily Sponsored Products and Sponsored Display spend per SKU and Sponsored Brands spend, updating the last 14 days every day. Amazon keeps about 90 days of ad reports — for older months use “Upload ads data” on Profit &amp; loss.</p></details>
+    ${isAdmin ? `<div class="form-grid" style="margin-top:8px"><label class="f">Client ID ${stB("ADS_CLIENT_ID")}<input id="ad-id" autocomplete="off" placeholder="${sec.ADS_CLIENT_ID ? "•••• (leave blank to keep)" : "amzn1.application-oa2-client…"}"></label>
+      <label class="f">Client Secret ${stB("ADS_CLIENT_SECRET")}<input id="ad-sec" type="password" autocomplete="off" placeholder="${sec.ADS_CLIENT_SECRET ? "•••• (leave blank to keep)" : "paste secret"}"></label></div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap"><button id="ad-save">Save keys</button>
+        <button class="primary" id="ad-con" ${st.hasKeys ? "" : "disabled"}>${st.connected ? "Reconnect" : "Connect Amazon Ads"}</button>
+        ${st.connected ? `<button id="ad-prof">Choose profile</button><button id="ad-sync">Pull now</button><button class="danger" id="ad-dis">Disconnect</button>` : ""}</div>` : `<p class="small muted">Only admins can change connections.</p>`}`;
+  if (!isAdmin) return;
+  $("#ad-save", el).onclick = async () => { const a = $("#ad-id", el).value.trim(), b = $("#ad-sec", el).value.trim(); if (!a && !b) return toast("Paste the Client ID and Secret first.", true); await api("PUT", "/system/connections", { ADS_CLIENT_ID: a, ADS_CLIENT_SECRET: b }); toast("Saved"); route(); };
+  $("#ad-con", el).onclick = () => { location.href = "/api/ads/connect"; };
+  if ($("#ad-sync", el)) $("#ad-sync", el).onclick = async () => { try { const r = await api("POST", "/ads/sync"); toast(r.r === false ? "Requested — Amazon prepares the reports in a few minutes" : String(r.r)); adsCard(el, d); } catch (e) { toast(e.message, true); } };
+  if ($("#ad-dis", el)) $("#ad-dis", el).onclick = async () => { if (await confirmBox("Disconnect Amazon Ads?", "<p>Ad data already pulled stays. Daily pulls stop.</p>", "Disconnect")) { await api("POST", "/ads/disconnect"); adsCard(el, d); } };
+  if ($("#ad-prof", el)) $("#ad-prof", el).onclick = async () => {
+    try {
+      const ps = await GET("/ads/profiles");
+      const m = modal(`<h2>Amazon Ads profile</h2><div class="stack">${ps.map((p, i) => `<label class="opt-card"><input type="radio" name="ap" value="${i}" ${String(p.profileId) === String(st.profile?.profileId) ? "checked" : ""}><div><b>${esc(p.name || p.profileId)}</b><div class="small muted">${esc(p.countryCode)} · ${esc(p.type)} · ${esc(p.profileId)}</div></div></label>`).join("") || "<p>No profiles found for this login.</p>"}</div>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="ap-ok">Use this profile</button></div>`);
+      $("#ap-ok", m.el).onclick = async () => { const c = $("input[name=ap]:checked", m.el); if (!c) return; await api("PUT", "/ads/profile", ps[Number(c.value)]); m.close(); toast("Profile saved — pulling ad data"); adsCard(el, d); };
+    } catch (e) { toast(e.message, true); }
+  };
 }
 
 boot();

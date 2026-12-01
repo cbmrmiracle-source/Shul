@@ -13,12 +13,13 @@ import { InvError } from "./inventory";
 import { sendRoutes } from "./sendlists";
 import { applyFifoAvgCost, financeRoutes, financeTick, invalidateFifo } from "./finance";
 import { nySyncRun, startNySync } from "./nineyard_sync";
+import { adsRoutes, adsTick } from "./ads";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
 import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
 
 
-const SECRET_KEYS = ["COMMERCE_MCP_SECRET", "GMAIL_USER", "GMAIL_APP_PASSWORD", "RESEND_API_KEY"];
+const SECRET_KEYS = ["COMMERCE_MCP_SECRET", "GMAIL_USER", "GMAIL_APP_PASSWORD", "RESEND_API_KEY", "ADS_CLIENT_ID", "ADS_CLIENT_SECRET"];
 const MIN = 60_000, HOUR = 3_600_000;
 const ROLES = ["admin", "manager", "warehouse", "viewer"];
 
@@ -238,6 +239,7 @@ export class Store extends DurableObject {
     }, 0.97);
 
     await this.task("fifo_costs", 24 * HOUR, async () => `${applyFifoAvgCost(this)} product costs updated`, 0.8);
+    if (this.secret("ADS_REFRESH_TOKEN")) await this.task("ads", 6 * HOUR, () => adsTick(this), 0.8);
     await this.task("fba_shipments", 2 * HOUR, async () => (await syncShipments(this)) ? "synced" : false, 0.9);
     await this.task("ship_target", 5 * MIN, async () => { await runTargeting(this); return ""; }, 0.97);
     try { await processOfferBatch(this); } catch (e: any) { if (!(e instanceof RateLimited)) this.log("offers", e.message); }
@@ -946,6 +948,8 @@ export class Store extends DurableObject {
     if (inv !== undefined) return inv;
     const snd = await sendRoutes(this, request, path, method, q, body, who, me.role);
     if (snd !== undefined) return snd;
+    const adr = await adsRoutes(this, request, url, path, method, body, who, me.role);
+    if (adr !== undefined) return adr;
     const fin = await financeRoutes(this, request, path, method, q, body, who, me.role);
     if (fin !== undefined) return fin;
 

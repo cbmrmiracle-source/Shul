@@ -448,8 +448,11 @@ export function pnl(S: Store, from: string, to: string, group: string) {
   const f = fifo(S);
   const manual = new Map<string, number>(S.all(`SELECT sku, cogs FROM products WHERE cogs IS NOT NULL`).map((r) => [r.sku, r.cogs]));
   const fin = S.all(`SELECT day, sku, cat, amount, qty FROM fin_daily WHERE day >= ? AND day <= ?`, from, to);
-  const adDays = new Set(S.all(`SELECT DISTINCT day FROM ad_daily WHERE day >= ? AND day <= ?`, from, to).map((r) => r.day));
-  const ads = S.all(`SELECT day, sku, spend, sales, clicks, impressions, orders FROM ad_daily WHERE day >= ? AND day <= ?`, from, to);
+  // advertising per day: the Amazon Ads API when it has that day, else an uploaded report, else ad charges in the seller account
+  const apiDays = new Set(S.all(`SELECT DISTINCT day FROM ad_api WHERE day >= ? AND day <= ?`, from, to).map((r) => r.day));
+  const ads = [...S.all(`SELECT day, sku, SUM(spend) spend, SUM(sales) sales, SUM(clicks) clicks, SUM(impressions) impressions, SUM(orders) orders FROM ad_api WHERE day >= ? AND day <= ? GROUP BY day, sku`, from, to),
+    ...S.all(`SELECT day, sku, spend, sales, clicks, impressions, orders FROM ad_daily WHERE day >= ? AND day <= ?`, from, to).filter((r) => !apiDays.has(r.day))];
+  const adDays = new Set(ads.map((r) => r.day));
   const titles = new Map(S.all(`SELECT sku, title, asin, image FROM products`).map((r) => [r.sku, r]));
   const L = (): any => ({ sales: 0, promos: 0, refunds: 0, selling_fees: 0, fba_fees: 0, refund_fees: 0, storage_fees: 0, inbound_fees: 0, account_fees: 0, other_fees: 0,
     reimburse: 0, ads: 0, cogs: 0, expenses: 0, units: 0, refundUnits: 0, orders: 0 });

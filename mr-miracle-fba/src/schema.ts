@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS asin_pack (asin TEXT PRIMARY KEY, style TEXT, case_un
 CREATE TABLE IF NOT EXISTS fin_daily (day TEXT NOT NULL, sku TEXT NOT NULL, cat TEXT NOT NULL, amount REAL, qty REAL, n INTEGER, PRIMARY KEY (day, sku, cat));
 CREATE TABLE IF NOT EXISTS fin_days (day TEXT PRIMARY KEY, fetched_at INTEGER, tx INTEGER, deferred REAL, deferred_n INTEGER);
 CREATE TABLE IF NOT EXISTS ad_daily (day TEXT NOT NULL, sku TEXT NOT NULL, spend REAL, sales REAL, orders INTEGER, clicks INTEGER, impressions INTEGER, source TEXT, PRIMARY KEY (day, sku));
+CREATE TABLE IF NOT EXISTS ad_api (day TEXT NOT NULL, sku TEXT NOT NULL, type TEXT NOT NULL, spend REAL, sales REAL, orders INTEGER, clicks INTEGER, impressions INTEGER, PRIMARY KEY (day, sku, type));
 CREATE TABLE IF NOT EXISTS expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, category TEXT, amount REAL, start_day TEXT, end_day TEXT, repeat TEXT DEFAULT 'once', note TEXT, created_by TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS ship_deductions (ref TEXT PRIMARY KEY, warehouse_id INTEGER, at INTEGER, user TEXT, units REAL, value REAL, lines TEXT);
 CREATE TABLE IF NOT EXISTS box_specs (sku TEXT PRIMARY KEY, units_per_box INTEGER, length REAL, width REAL, height REAL, weight REAL, updated_at INTEGER);
