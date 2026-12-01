@@ -9,7 +9,7 @@ import { DEFAULT_FEE_EMAIL, backfillLil, buildFeeEmail, diffFees, feeChanges, ma
 import { DEFAULT_INV_SETTINGS, compareRanges, inventoryRows, priceAnalysis, productMeta, resolveSkus, salesGrid, salesReport } from "./analysis";
 import { currentImages, processImageJobs, queueImageJob, storeUpload } from "./images";
 import { invRoutes } from "./inventory_routes";
-import { InvError } from "./inventory";
+import { InvError, skuCosts } from "./inventory";
 import { sendRoutes } from "./sendlists";
 import { applyFifoAvgCost, financeRoutes, financeTick, invalidateFifo } from "./finance";
 import { nySyncRun, startNySync } from "./nineyard_sync";
@@ -18,6 +18,23 @@ import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } fr
 import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
 
+
+// ---- menu sections a user can be given (admins always have all) ----
+export const SECTIONS = ["sales", "pricing", "monitoring", "fba", "inventory", "purchasing", "listings", "admin"];
+const SECTION_OF: [RegExp, string][] = [
+  [/^\/api\/(dashboard|sales|grid|compare|price-analysis|pnl|expenses|fifo|ads|fin)(\/|$)/, "sales"],
+  [/^\/api\/(repricer|pricing|prices|price-queue|offers)(\/|$)/, "pricing"],
+  [/^\/api\/(fees|sellers)(\/|$)/, "monitoring"],
+  [/^\/api\/(inventory|inv-errors|ship|labels|send)(\/|$)/, "fba"],
+  [/^\/api\/inv\//, "inventory"],
+  [/^\/api\/purch\//, "purchasing"],
+  [/^\/api\/images(\/|$)/, "listings"],
+  [/^\/api\/(system|users|audit|setup)(\/|$)/, "admin"],
+];
+export const sectionOf = (path: string) => SECTION_OF.find(([re]) => re.test(path))?.[1] || null;
+// lookups pages in other sections need (read-only)
+const SHARED_READS = /^\/api\/(inv\/(products|vendors|warehouses|skus)|send\/need-order|purch\/(logo|file\/)|inventory$)/;
+export const userSections = (u: any): string[] | null => { if (!u || u.role === "admin" || !u.sections) return null; try { const a = JSON.parse(u.sections); return Array.isArray(a) ? a : null; } catch { return null; } };
 
 const SECRET_KEYS = ["COMMERCE_MCP_SECRET", "GMAIL_USER", "GMAIL_APP_PASSWORD", "RESEND_API_KEY", "ADS_CLIENT_ID", "ADS_CLIENT_SECRET"];
 const MIN = 60_000, HOUR = 3_600_000;
@@ -398,7 +415,7 @@ export class Store extends DurableObject {
     if (path === "/api/logout" && method === "POST") {
       return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": this.cookie("", 0) } });
     }
-    if (path === "/api/me") return { id: me.id, email: me.email, name: me.name, role: me.role };
+    if (path === "/api/me") return { id: me.id, email: me.email, name: me.name, role: me.role, sections: userSections(me) };
     if (path === "/api/me/password" && method === "PUT") {
       const b = await body();
       const h = await hashPassword(b.current || "", me.salt);
@@ -409,7 +426,7 @@ export class Store extends DurableObject {
     const write = method !== "GET";
     if (write && me.role === "viewer") throw new HttpError(403, "View-only account.");
     if (me.role === "warehouse") {
-      const okRead = /^\/api\/(products|inventory|inv-errors|ship\/|labels\/|inv\/|purch\/|send\/)/.test(path);
+      const okRead = /^\/api\/(products|inventory|inv-errors|ship\/|labels\/|inv\/|purch\/|send\/|overview)/.test(path);
       const okWrite = /^\/api\/ship\/(plans(\/\d+(\/items)?)?|parse|import|sync|fba\/[A-Z0-9]+)$/.test(path) || /^\/api\/ship\/plans\/\d+\/step$/.test(path)
         || /^\/api\/inv\/(adjust|transfer)$/.test(path) || /^\/api\/purch\/pos\/\d+\/(receive|attach)$/.test(path) || /^\/api\/ship\/deduct(\/preview|\/undo)?$/.test(path)
         || /^\/api\/send\/(items\/(\d+|bulk)|lists(\/\d+(\/(add|plan|duplicate))?)?|pack(\/import)?)$/.test(path);
@@ -420,6 +437,12 @@ export class Store extends DurableObject {
         if (!WAREHOUSE_ACTIONS.has(peek.action)) throw new HttpError(403, "Only a manager or admin can do this step (it involves Amazon fees).");
       }
       if (method === "DELETE") throw new HttpError(403, "Warehouse accounts can't delete.");
+    }
+    // section access: a user only reaches the sections an admin gave them (shared lookups excepted)
+    const mySections = userSections(me);
+    if (mySections) {
+      const sec = sectionOf(path);
+      if (sec && !mySections.includes(sec) && !(method === "GET" && SHARED_READS.test(path))) throw new HttpError(403, `You don't have access to ${sec[0].toUpperCase() + sec.slice(1)}. Ask an admin.`);
     }
     const admin = () => { if (me.role !== "admin") throw new HttpError(403, "Admins only."); };
     const who = me.email;
@@ -905,7 +928,8 @@ export class Store extends DurableObject {
     }
 
     // ----- users -----
-    if (path === "/api/users" && method === "GET") { admin(); return this.all(`SELECT id, email, name, role, active, created_at, last_login FROM users ORDER BY id`); }
+    if (path === "/api/users" && method === "GET") { admin(); return this.all(`SELECT id, email, name, role, active, created_at, last_login, sections FROM users ORDER BY id`).map((u) => ({ ...u, sections: u.sections ? JSON.parse(u.sections) : null })); }
+    if (path === "/api/overview" && method === "GET") return this.overview(userSections(me));
     if (path === "/api/users" && method === "POST") {
       admin();
       const b = await body();
@@ -920,6 +944,10 @@ export class Store extends DurableObject {
       if (b.role) { if (!ROLES.includes(b.role)) throw new HttpError(400, "Bad role"); this.run(`UPDATE users SET role=? WHERE id=?`, b.role, id); }
       if ("active" in b) { this.run(`UPDATE users SET active=? WHERE id=?`, b.active ? 1 : 0, id); }
       if (b.name !== undefined) this.run(`UPDATE users SET name=? WHERE id=?`, b.name, id);
+      if (b.sections !== undefined) {
+        const list = Array.isArray(b.sections) ? b.sections.filter((x: string) => SECTIONS.includes(x)) : null;
+        this.run(`UPDATE users SET sections=? WHERE id=?`, list && list.length < SECTIONS.length ? JSON.stringify(list) : null, id);
+      }
       if (b.password) await this.setPassword(id, b.password);
       if (!this.one(`SELECT 1 x FROM users WHERE role='admin' AND active=1`)) throw new HttpError(400, "There must be at least one active admin.");
       this.audit(who, "users.update", { id, ...b, password: b.password ? "***" : undefined });
@@ -974,6 +1002,59 @@ export class Store extends DurableObject {
   private lastOk(name: string) { return this.one(`SELECT last_ok FROM jobs_state WHERE name=?`, name)?.last_ok || null; }
 
   // ---------- views ----------
+
+  /** Business overview: one card per section, only the sections the user has. */
+  private overview(sections: string[] | null) {
+    const has = (s: string) => !sections || sections.includes(s);
+    const d = this.salesToday(), y = addDays(d, -1);
+    const out: any = { today: d, yesterday: y };
+    if (has("sales")) {
+      const sum = (from: string, to: string) => this.one(`SELECT COALESCE(SUM(revenue),0) r, COALESCE(SUM(units),0) u FROM ${this.totals} WHERE day>=? AND day<=?`, from, to);
+      out.sales = { yesterday: sum(y, y), last7: sum(addDays(y, -6), y), last30: sum(addDays(y, -29), y), mtd: sum(d.slice(0, 8) + "01", y), today: sum(d, d),
+        daily: this.all(`SELECT day, revenue r, units u FROM ${this.totals} WHERE day > ? ORDER BY day`, addDays(d, -30)) };
+    }
+    if (has("inventory") || has("fba") || has("purchasing")) {
+      const costs = skuCosts(this);
+      const manual = new Map(this.all(`SELECT sku, cogs FROM products WHERE cogs IS NOT NULL`).map((r) => [r.sku, r.cogs]));
+      const wh = this.one(`SELECT COALESCE(SUM(s.qty),0) u, COALESCE(SUM(s.qty * p.avg_cost),0) v FROM stock s JOIN inv_products p ON p.id=s.product_id WHERE s.qty > 0`);
+      let fbaU = 0, fbaV = 0, fbaNoCost = 0;
+      for (const r of this.all(`SELECT sku, total, inbound_shipped + inbound_receiving inbound FROM inventory WHERE total > 0`)) {
+        const c = costs.get(r.sku) ?? manual.get(r.sku);
+        fbaU += r.total; if (c == null) fbaNoCost += r.total; else fbaV += r.total * c;
+      }
+      const po = this.one(`SELECT COALESCE(SUM((i.qty - i.received)),0) u, COALESCE(SUM((i.qty - i.received) * i.price),0) v FROM po_items i JOIN purchase_orders p ON p.id=i.po_id
+                           WHERE p.status IN ('Working','Inbound','Receiving') AND i.qty > i.received`);
+      out.inventory = { warehouseUnits: wh.u, warehouseValue: round2(wh.v), fbaUnits: fbaU, fbaValue: round2(fbaV), fbaUnitsNoCost: fbaNoCost,
+        inboundUnits: po.u, inboundValue: round2(po.v), totalValue: round2(wh.v + fbaV + po.v),
+        products: this.one(`SELECT COUNT(*) n FROM inv_products WHERE active=1`).n };
+    }
+    if (has("fba")) {
+      const inv = inventoryRows(this);
+      const st = this.all(`SELECT i.status, COUNT(*) n, SUM(i.qty) u FROM send_items i JOIN send_lists l ON l.id=i.list_id WHERE l.status='open' GROUP BY i.status`);
+      const ship = this.all(`SELECT upper(status) s, COUNT(*) n, COALESCE(SUM(units),0) u FROM fba_shipments GROUP BY upper(status)`);
+      const sh = (re: RegExp) => ship.filter((x) => re.test(x.s)).reduce((a, x) => ({ n: a.n + x.n, u: a.u + x.u }), { n: 0, u: 0 });
+      out.fba = {
+        lowStock: inv.filter((r: any) => r.state === "low" && !r.discontinued).length, oos: inv.filter((r: any) => r.state === "oos" && r.l30 > 0).length,
+        sendLists: this.one(`SELECT COUNT(*) n FROM send_lists WHERE status='open'`).n, sendByStatus: st,
+        sendLines: st.reduce((a, x) => a + x.n, 0), sendUnits: st.reduce((a, x) => a + (x.u || 0), 0),
+        drafts: this.one(`SELECT COUNT(*) n FROM ship_plans WHERE status NOT IN ('confirmed','cancelled')`).n,
+        working: sh(/^WORKING$/), inTransit: sh(/^(SHIPPED|IN_TRANSIT|DELIVERED)$/), receiving: sh(/^(CHECKED_IN|RECEIVING)$/),
+        closed30: this.one(`SELECT COUNT(*) n FROM fba_shipments WHERE upper(status) IN ('CLOSED') AND updated_at > ?`, Date.now() - 30 * 86_400_000).n,
+      };
+    }
+    if (has("purchasing")) {
+      const open = this.one(`SELECT COUNT(*) n, COALESCE(SUM(subtotal - COALESCE(received_value,0)),0) v FROM purchase_orders WHERE status IN ('Working','Inbound','Receiving')`);
+      out.purchasing = { open: open.n, openValue: round2(open.v), drafts: this.one(`SELECT COUNT(*) n FROM purchase_orders WHERE status='Draft'`).n,
+        overdue: this.one(`SELECT COUNT(*) n FROM purchase_orders WHERE status IN ('Working','Inbound') AND expected_on IS NOT NULL AND expected_on < ?`, d).n,
+        needOrder: this.one(`SELECT COUNT(*) n FROM send_items i JOIN send_lists l ON l.id=i.list_id WHERE l.status='open' AND i.status='Need to order'`).n };
+    }
+    if (has("monitoring")) out.monitoring = {
+      feeChanges7: this.one(`SELECT COUNT(*) n FROM fee_changes WHERE day >= ?`, addDays(d, -7)).n,
+      lowInvFee: this.one(`SELECT COUNT(*) n FROM planning WHERE low_inv_applied LIKE 'Y%'`).n,
+      sellerChanges: this.one(`SELECT COUNT(*) n FROM seller_events WHERE ts > ?`, Date.now() - 86_400_000).n,
+    };
+    return out;
+  }
 
   private dashboard() {
     const d = this.salesToday(), y = addDays(d, -1);

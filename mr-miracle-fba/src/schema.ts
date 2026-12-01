@@ -133,4 +133,8 @@ export const MIGRATIONS: string[][] = [
     // start pulling every PO straight from 9Yard (same PO numbers, lines, attachments) — owner request Dec 1
     `INSERT OR REPLACE INTO settings (k, v) VALUES ('ny_sync', '{"status":"list","ids":[],"next":0,"total":0,"files":0,"filesDone":0,"filesFailed":0,"conflicts":[],"errors":[],"started":0,"msg":"starting"}')`,
   ],
+  [
+    // which menu sections a user may use (JSON array); NULL = every section their role allows
+    "ALTER TABLE users ADD COLUMN sections TEXT",
+  ],
 ];

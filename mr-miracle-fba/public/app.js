@@ -244,31 +244,73 @@ const ICONS = {
   money: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .8-3 2s1.3 1.7 3 2 3 .8 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6.5v11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   users: '<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" fill="none" stroke="currentColor" stroke-width="2"/>',
 };
-const NAV = [
-  ["sec", "Overview"], ["dashboard", "Dashboard", "dash"],
-  ["sec", "Sales"], ["pnl", "Profit & loss", "money"], ["sales", "Sales analysis", "sales"], ["price", "Price vs sales", "price"], ["grid", "Daily grid", "grid"], ["compare", "Compare periods", "compare"], ["expenses", "Expenses", "doc"], ["fifo", "FIFO costs", "chart"],
-  ["sec", "Pricing"], ["repricer", "Repricer", "repricer"], ["pricing", "Mr Miracle pricing", "tag"],
-  ["sec", "Monitoring"], ["fees", "FBA fee changes", "fees"], ["sellers", "Seller count", "sellers"],
-  ["sec", "FBA"], ["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["shipping", "Shipping", "truck"],
-  ["sec", "Inventory"], ["inv-products", "Products", "box"], ["inv-skus", "SKUs & mappings", "link"], ["inv-vendors", "Vendors", "users"], ["inv-vendor-items", "Vendor items", "tag"], ["inv-moves", "Stock movements", "swap"], ["inv-warehouses", "Warehouses", "home"], ["inv-import", "Uploads", "upload"],
-  ["sec", "Purchasing"], ["purch-forecast", "Forecasting", "chart"], ["purch-pos", "Purchase orders", "doc"],
-  ["sec", "Listings"], ["images", "Image updates", "img"],
-  ["sec", "Admin"], ["settings", "Settings & sync", "gear"], ["users", "Users", "users", "admin"],
+// menu: sections (an admin can give each user only some of them) → pages
+const NAV_GROUPS = [
+  { key: "overview", label: "Overview", icon: "dash", items: [["overview", "Business overview", "dash"]] },
+  { key: "sales", label: "Sales", icon: "sales", items: [["dashboard", "Sales dashboard", "sales"], ["pnl", "Profit & loss", "money"], ["sales", "Sales analysis", "sales"], ["price", "Price vs sales", "price"], ["grid", "Daily grid", "grid"], ["compare", "Compare periods", "compare"], ["expenses", "Expenses", "doc"], ["fifo", "FIFO costs", "chart"]] },
+  { key: "pricing", label: "Pricing", icon: "tag", items: [["repricer", "Repricer", "repricer"], ["pricing", "Mr Miracle pricing", "tag"]] },
+  { key: "monitoring", label: "Monitoring", icon: "fees", items: [["fees", "FBA fee changes", "fees"], ["sellers", "Seller count", "sellers"]] },
+  { key: "fba", label: "FBA", icon: "truck", items: [["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["send-pack", "Pack settings", "box"], ["shipping", "Shipping", "truck"]] },
+  { key: "inventory", label: "Inventory", icon: "box", items: [["inv-products", "Products", "box"], ["inv-skus", "SKUs & mappings", "link"], ["inv-vendors", "Vendors", "users"], ["inv-vendor-items", "Vendor items", "tag"], ["inv-moves", "Stock movements", "swap"], ["inv-warehouses", "Warehouses", "home"], ["inv-import", "Uploads", "upload"]] },
+  { key: "purchasing", label: "Purchasing", icon: "doc", items: [["purch-forecast", "Forecasting", "chart"], ["purch-pos", "Purchase orders", "doc"]] },
+  { key: "listings", label: "Listings", icon: "img", items: [["images", "Image updates", "img"]] },
+  { key: "admin", label: "Admin", icon: "gear", items: [["settings", "Settings & sync", "gear"], ["users", "Users", "users", "admin"]] },
 ];
+const SECTION_LABELS = Object.fromEntries(NAV_GROUPS.map((g) => [g.key, g.label]));
+// pages reached from inside a section (not in the menu)
+const EXTRA_PAGES = { "purch-by-sku": "purchasing" };
+const PAGE_SECTION = { ...Object.fromEntries(NAV_GROUPS.flatMap((g) => g.items.map((i) => [i[0], g.key]))), ...EXTRA_PAGES };
+// warehouse accounts: only these pages, whatever sections they have
+const WAREHOUSE_PAGES = new Set(["overview", "inventory", "send", "send-pack", "shipping", "inv-products", "inv-moves", "purch-pos"]);
+const hasSection = (k) => k === "overview" || state.me.role === "admin" || !state.me.sections || state.me.sections.includes(k);
+const pageAllowed = (p) => {
+  const sec = PAGE_SECTION[p];
+  if (!sec || !hasSection(sec)) return false;
+  if (state.me.role === "warehouse" && !WAREHOUSE_PAGES.has(p)) return false;
+  if (p === "users" && state.me.role !== "admin") return false;
+  return true;
+};
+const navGroups = () => NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => pageAllowed(i[0])) })).filter((g) => g.items.length);
+const navOpen = () => { try { return new Set(JSON.parse(localStorage.getItem("mm-nav-open") || "[]")); } catch { return new Set(); } };
+const saveNavOpen = (set) => { try { localStorage.setItem("mm-nav-open", JSON.stringify([...set])); } catch {} };
+const miniSide = () => { try { return localStorage.getItem("mm-side-mini") === "1"; } catch { return false; } };
 
-const WAREHOUSE_NAV = [["sec", "FBA"], ["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["send-pack", "Pack settings", "box"], ["shipping", "Shipping", "truck"],
-  ["sec", "Inventory"], ["inv-products", "Products", "box"], ["inv-moves", "Stock movements", "swap"], ["sec", "Purchasing"], ["purch-pos", "Purchase orders", "doc"]];
+function drawNav() {
+  const open = navOpen(), cur = PAGE_SECTION[state.route];
+  if (cur) open.add(cur);
+  $("#nav").innerHTML = navGroups().map((g) => g.key === "overview"
+    ? g.items.map((i) => `<a href="#/${i[0]}" data-r="${i[0]}" title="${i[1]}"><svg viewBox="0 0 24 24" fill="currentColor">${ICONS[i[2]]}</svg><span>${i[1]}</span></a>`).join("")
+    : `<div class="grp ${open.has(g.key) ? "open" : ""}" data-g="${g.key}">
+        <button class="grp-h" data-gh="${g.key}" title="${g.label}"><svg viewBox="0 0 24 24" fill="currentColor">${ICONS[g.icon]}</svg><span>${g.label}</span><i class="caret">›</i></button>
+        <div class="grp-b">${g.items.map((i) => `<a href="#/${i[0]}" data-r="${i[0]}" title="${i[1]}"><svg viewBox="0 0 24 24" fill="currentColor">${ICONS[i[2]]}</svg><span>${i[1]}</span></a>`).join("")}</div></div>`).join("");
+  $$("#nav [data-gh]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.gh, set = navOpen();
+    if ($("#app").classList.contains("mini")) { setMini(false); set.add(k); }
+    else if (b.parentElement.classList.contains("open")) set.delete(k); else set.add(k);
+    saveNavOpen(set);
+    b.parentElement.classList.toggle("open", set.has(k));
+  });
+  $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.r === state.route));
+}
+function setMini(on) {
+  $("#app").classList.toggle("mini", on);
+  try { localStorage.setItem("mm-side-mini", on ? "1" : "0"); } catch {}
+  $("#side-tog").textContent = on ? "»" : "«";
+  $("#side-tog").title = on ? "Open the menu" : "Collapse the menu";
+}
+
 function shell() {
-  $("#root").innerHTML = `<div class="app">
+  $("#root").innerHTML = `<div class="app ${miniSide() ? "mini" : ""}" id="app">
     <aside class="side" id="side">
-      <div class="logo"><div class="mark">MM</div><div><div class="t1">Mr Miracle</div><div class="t2">FBA System</div></div></div>
-      <nav class="nav">${(state.me.role === "warehouse" ? WAREHOUSE_NAV : NAV).filter((n) => !n[3] || state.me.role === n[3]).map((n) => n[0] === "sec"
-        ? `<div class="sec">${n[1]}</div>`
-        : `<a href="#/${n[0]}" data-r="${n[0]}"><svg viewBox="0 0 24 24" fill="currentColor">${ICONS[n[2]]}</svg>${n[1]}</a>`).join("")}</nav>
+      <div class="logo"><div class="mark">MM</div><div class="logo-t"><div class="t1">Mr Miracle</div><div class="t2">FBA System</div></div>
+        <button class="side-tog" id="side-tog" title="${miniSide() ? "Open the menu" : "Collapse the menu"}">${miniSide() ? "»" : "«"}</button></div>
+      <nav class="nav" id="nav"></nav>
       <div class="who"><div><b>${esc(state.me.name || state.me.email)}</b></div><div style="opacity:.7">${esc(state.me.email)} · ${state.me.role}</div>
         <div class="row" style="margin-top:8px"><button class="sm" id="pw-btn">Password</button><button class="sm" id="theme-btn">Theme</button><button class="sm" id="logout-btn">Sign out</button></div></div>
     </aside>
     <main class="main" id="main"></main></div>`;
+  $("#side-tog").onclick = () => setMini(!$("#app").classList.contains("mini"));
+  drawNav();
   $("#logout-btn").onclick = async () => { await api("POST", "/logout"); state.me = null; renderLogin(); };
   $("#theme-btn").onclick = () => {
     const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -298,10 +340,10 @@ const canEdit = () => state.me && state.me.role !== "viewer";
 
 async function route() {
   if (!state.me) return;
-  let r = (location.hash.replace(/^#\/?/, "").split("?")[0] || (state.me.role === "warehouse" ? "shipping" : "dashboard"));
-  if (state.me.role === "warehouse" && !WAREHOUSE_NAV.some((n) => n[0] === r)) r = "shipping";
+  let r = (location.hash.replace(/^#\/?/, "").split("?")[0] || "overview");
+  if (!pageAllowed(r)) r = "overview";
   state.route = r;
-  $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.r === r));
+  drawNav();
   $("#side").classList.remove("open");
   const main = $("#main");
   charts.forEach((c) => c.destroy()); charts.clear();
@@ -361,7 +403,7 @@ PAGES.dashboard = async (el) => {
   if (s.connected && !s.email) banner += `<div class="banner warn"><div class="txt"><b>Email isn't set up.</b> Fee reports and seller alerts can't be sent until an admin adds Gmail or Resend in <a href="#/settings">Settings → Connections</a>.</div></div>`;
   const kp = (l, v, sub, href) => `<${href ? `a href="${href}"` : "div"} class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub || ""}</div></${href ? "a" : "div"}>`;
   const a = d.alerts;
-  el.innerHTML = header("Dashboard", `Sales days are in Amazon Pacific time · yesterday = ${dayFmt(d.yesterday)}`,
+  el.innerHTML = header("Sales dashboard", `Sales days are in Amazon Pacific time · yesterday = ${dayFmt(d.yesterday)}`,
     `<span class="small muted">Today so far: <b>${fmt$0(k.todaySoFar.r)}</b> · ${fmtN(k.todaySoFar.u)} units</span>`) + banner + `
     <div class="grid g4" style="margin-bottom:16px">
       ${kp("Yesterday", fmt$0(k.yesterday.r), fmtN(k.yesterday.u) + " units", "#/sales")}
@@ -2221,6 +2263,8 @@ PAGES.users = async (el) => {
   table($("#t"), [
     { k: "name", l: "Name", f: (r) => `<b>${esc(r.name || "")}</b><div class="small muted">${esc(r.email)}</div>` },
     { k: "role", l: "Role", f: (r) => `<select data-role="${r.id}">${["admin", "manager", "warehouse", "viewer"].map((x) => `<option ${x === r.role ? "selected" : ""}>${x}</option>`).join("")}</select>` },
+    { k: "sections", l: "Sections they can use", noSort: 1, f: (r) => r.role === "admin" ? `<span class="small muted">All (admin)</span>`
+      : `<button class="sm" data-sec="${r.id}">${r.sections ? r.sections.map((k) => SECTION_LABELS[k] || k).join(", ") : "All sections"}</button>` },
     { k: "active", l: "Active", f: (r) => `<input type="checkbox" data-act="${r.id}" ${r.active ? "checked" : ""}>` },
     { k: "last_login", l: "Last sign-in", f: (r) => ago(r.last_login) },
     { k: "x", l: "", noSort: 1, f: (r) => `<button class="sm" data-pw="${r.id}">Reset password</button> ${r.id !== state.me.id ? `<button class="sm danger" data-del="${r.id}">Delete</button>` : ""}` },
@@ -2228,6 +2272,20 @@ PAGES.users = async (el) => {
   const patch = async (id, b) => { try { await api("PATCH", "/users/" + id, b); toast("Saved"); } catch (e) { toast(e.message, true); route(); } };
   $$("[data-role]").forEach((s) => s.onchange = () => patch(s.dataset.role, { role: s.value }));
   $$("[data-act]").forEach((s) => s.onchange = () => patch(s.dataset.act, { active: s.checked }));
+  $$("[data-sec]").forEach((b) => b.onclick = () => {
+    const usr = u.find((x) => x.id === Number(b.dataset.sec));
+    const groups = NAV_GROUPS.filter((g) => g.key !== "overview");
+    const on = new Set(usr.sections || groups.map((g) => g.key));
+    const m = modal(`<h2>Sections for ${esc(usr.name || usr.email)}</h2><p class="small muted">They only see and can use the ticked sections (the Business overview shows just those too). Their role still applies inside each section${usr.role === "warehouse" ? " — warehouse accounts only get the warehouse pages of FBA, Inventory and Purchasing" : ""}.</p>
+      <div class="sec-grid">${groups.map((g) => `<label class="opt-card"><input type="checkbox" value="${g.key}" ${on.has(g.key) ? "checked" : ""}><div><b>${g.label}</b><div class="small muted">${g.items.map((i) => i[1]).join(" · ")}</div></div></label>`).join("")}</div>
+      <div class="foot"><button id="s-all" style="margin-right:auto">Tick all</button><button data-close>Cancel</button><button class="primary" id="s-ok">Save</button></div>`, true);
+    $("#s-all", m.el).onclick = () => $$("input[type=checkbox]", m.el).forEach((c) => c.checked = true);
+    $("#s-ok", m.el).onclick = async () => {
+      const list = $$("input[type=checkbox]:checked", m.el).map((c) => c.value);
+      if (!list.length) return toast("Tick at least one section.", true);
+      await patch(usr.id, { sections: list.length === groups.length ? null : list }); m.close(); route();
+    };
+  });
   $$("[data-pw]").forEach((b) => b.onclick = () => { const p = prompt("New password (8+ characters)"); if (p) patch(b.dataset.pw, { password: p }); });
   $$("[data-del]").forEach((b) => b.onclick = async () => { if (await confirmBox("Delete user?", "They will be signed out and can't sign in again.", "Delete")) { await api("DELETE", "/users/" + b.dataset.del); route(); } });
   $("#add").onclick = () => {
@@ -3601,6 +3659,59 @@ async function adsCard(el, d) {
   $("#ad-refresh", el).onclick = () => adsCard(el, d);
   if ($("#ad-sync", el)) $("#ad-sync", el).onclick = async () => { try { const r = await api("POST", "/ads/sync"); toast(r.r === false ? "Requested — Amazon prepares the reports in a few minutes" : String(r.r)); adsCard(el, d); } catch (e) { toast(e.message, true); } };
 }
+
+PAGES.overview = async (el) => {
+  const d = await GET("/overview");
+  const card = (l, v, s = "", href = "", cls = "") => `<${href ? `a href="${href}"` : "div"} class="kpi ${href ? "kpi-link" : ""}"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></${href ? "a" : "div"}>`;
+  const sec = (title, sub, body) => `<div class="ov-sec"><div class="ov-h"><h2>${title}</h2><span class="small muted">${sub || ""}</span></div>${body}</div>`;
+  let html = header(`Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}${state.me.name ? ", " + esc(state.me.name.split(" ")[0]) : ""}`, `Business overview · ${dayFmt(d.today)}`);
+  if (d.sales) {
+    const S = d.sales;
+    html += sec("Sales", `<a href="#/dashboard">Sales dashboard →</a>`, `<div class="grid g4">
+      ${card("Today so far", fmt$0(S.today.r), `${fmtN(S.today.u)} units`)}${card("Yesterday", fmt$0(S.yesterday.r), `${fmtN(S.yesterday.u)} units`)}
+      ${card("Last 7 days", fmt$0(S.last7.r), `${fmtN(S.last7.u)} units`)}${card("Month to date", fmt$0(S.mtd.r), `${fmtN(S.mtd.u)} units`, "#/pnl")}</div>
+      <div class="card" style="margin-top:12px"><div class="chart-box sm"><canvas id="ovc"></canvas></div></div>`);
+  }
+  if (d.inventory) {
+    const I = d.inventory;
+    html += sec("Inventory value", "at cost — FIFO / average cost", `<div class="grid g4">
+      ${card("Total inventory value", fmt$0(I.totalValue), "warehouse + FBA + on order", "", "big")}
+      ${card("In the warehouse", fmt$0(I.warehouseValue), `${fmtN(I.warehouseUnits)} units`, "#/inv-products")}
+      ${card("At Amazon (FBA)", fmt$0(I.fbaValue), `${fmtN(I.fbaUnits)} units${I.fbaUnitsNoCost ? ` · ${fmtN(I.fbaUnitsNoCost)} without a cost` : ""}`, "#/inventory")}
+      ${card("On open POs", fmt$0(I.inboundValue), `${fmtN(I.inboundUnits)} units still to arrive`, "#/purch-pos")}</div>`);
+  }
+  if (d.fba) {
+    const F = d.fba;
+    const need = F.sendByStatus.find((x) => x.status === "Need to order")?.n || 0;
+    html += sec("FBA", "", `<div class="grid g4">
+      ${card("Open send lists", fmtN(F.sendLists), `${fmtN(F.sendLines)} lines · ${fmtN(F.sendUnits)} units${need ? ` · <span class="bad">${need} need ordering</span>` : ""}`, "#/send")}
+      ${card("Shipments being built", fmtN(F.drafts + F.working.n), `${fmtN(F.drafts)} drafts here · ${fmtN(F.working.n)} working at Amazon`, "#/shipping")}
+      ${card("In transit / receiving", fmtN(F.inTransit.n + F.receiving.n), `${fmtN(F.inTransit.u + F.receiving.u)} units on the way · ${fmtN(F.closed30)} closed in 30 days`, "#/shipping")}
+      ${card("Needs shipping", fmtN(F.lowStock), `${fmtN(F.oos)} selling items out of stock`, "#/inventory?f=low", F.lowStock ? "warn" : "")}</div>
+      ${F.sendByStatus.length ? `<div class="card" style="margin-top:12px"><div class="row" style="flex-wrap:wrap;gap:8px"><span class="small muted">Send list lines by status:</span>${F.sendByStatus.sort((a, b) => b.n - a.n).map((x) => `${typeof sPill === "function" ? sPill(x.status) : esc(x.status)} <b>${x.n}</b>`).join(" ")}</div></div>` : ""}`);
+  }
+  if (d.purchasing) {
+    const P = d.purchasing;
+    html += sec("Purchasing", "", `<div class="grid g4">
+      ${card("Open purchase orders", fmtN(P.open), `${fmt$0(P.openValue)} still to receive`, "#/purch-pos")}
+      ${card("Draft POs", fmtN(P.drafts), "not sent yet", "#/purch-pos?tab=Draft")}
+      ${card("Overdue", fmtN(P.overdue), "past their expected date", "#/purch-pos", P.overdue ? "bad" : "")}
+      ${card("Need to order", fmtN(P.needOrder), "flagged on send lists", "#/purch-forecast", P.needOrder ? "warn" : "")}</div>`);
+  }
+  if (d.monitoring) {
+    const M = d.monitoring;
+    html += sec("Monitoring", "", `<div class="grid g3">
+      ${card("FBA fee changes", fmtN(M.feeChanges7), "in the last 7 days", "#/fees")}
+      ${card("Low-inventory fee", fmtN(M.lowInvFee), "SKUs paying it now", "#/fees", M.lowInvFee ? "warn" : "")}
+      ${card("Seller count changes", fmtN(M.sellerChanges), "in the last 24 hours", "#/sellers")}</div>`);
+  }
+  el.innerHTML = html;
+  if (d.sales && $("#ovc")) {
+    const C = COLORS();
+    chart($("#ovc"), { type: "bar", data: { labels: d.sales.daily.map((x) => dayShort(x.day)), datasets: [{ label: "Sales", data: d.sales.daily.map((x) => x.r), backgroundColor: C[0], borderRadius: 3 }] },
+      options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmt$(c.raw) } } }, scales: { y: { ticks: { callback: (v) => fmt$0(v) } } } } });
+  }
+};
 
 boot();
 })();
