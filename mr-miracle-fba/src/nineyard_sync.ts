@@ -28,12 +28,12 @@ export async function nySyncRun(S: Store) {
   try {
     if (st.status === "list") {
       const ids: number[] = [];
-      for (let start = 0; ; start += 500) {
-        const r = await S.amz.tool("nineyard_list", { grid: "purchase_orders", start, limit: 500, filters: {}, sort: [{ colId: "PurchaseOrderId", sort: "asc" }] });
+      for (let start = 0; ; start += 200) {
+        const r = await S.amz.tool("nineyard_list", { grid: "purchase_orders", start, limit: 200, filters: {}, columns: ["PurchaseOrderId"], sort: [{ colId: "PurchaseOrderId", sort: "asc" }] });
         const rows = r.rows || [];
         for (const x of rows) if (x.PurchaseOrderId) ids.push(Number(x.PurchaseOrderId));
         st.total = r.totalCount || ids.length;
-        if (rows.length < 500 || ids.length >= st.total) break;
+        if (rows.length < 200 || ids.length >= st.total) break;
       }
       st.ids = [...new Set(ids)].sort((a, b) => a - b); st.total = st.ids.length; st.next = 0; st.status = "details";
       st.msg = `${st.total} purchase orders found in 9Yard`;
