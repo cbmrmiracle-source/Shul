@@ -2653,8 +2653,8 @@ PAGES["purch-pos"] = async (el, params) => {
     if (term) list = list.filter((p) => (String(p.id) + " " + (p.vendor_name || "") + " " + (p.invoice_number || "") + " " + (p.notes || "")).toLowerCase().includes(term));
     const cnt = (s) => P.filter((p) => p.status === s).length;
     const openVal = P.filter((p) => open.includes(p.status)).reduce((a, p) => a + (p.subtotal || 0) - (p.received_value || 0), 0);
-    el.innerHTML = header("Purchase orders", `${fmtN(P.length)} POs · ${fmtC(openVal)} still to receive on open POs`, canEdit() ? `<button id="inv">Upload invoice</button><button id="up">Upload POs</button><button id="upi">Upload PO items</button><button id="dl">Download CSV</button><button class="primary" id="new">New PO</button>` : `<button id="dl">Download CSV</button>`) + `
-      <div id="nob-slot"></div>
+    el.innerHTML = header("Purchase orders", `${fmtN(P.length)} POs · ${fmtC(openVal)} still to receive on open POs`, canEdit() ? `${["admin", "manager"].includes(state.me.role) ? `<button id="nypull">Pull from 9Yard</button>` : ""}<button id="inv">Upload invoice</button><button id="up">Upload POs</button><button id="upi">Upload PO items</button><button id="dl">Download CSV</button><button class="primary" id="new">New PO</button>` : `<button id="dl">Download CSV</button>`) + `
+      <div id="ny-slot"></div><div id="nob-slot"></div>
       <div class="card" style="padding:0 16px"><div class="tabs" style="margin:0">${[["open", "Open", P.filter((p) => open.includes(p.status)).length], ...["Draft", "Working", "Inbound", "Receiving", "Closed"].map((s) => [s, s, cnt(s)]), ["all", "All", P.filter((p) => p.status !== "Deleted").length], ["Deleted", "Deleted", cnt("Deleted")]]
         .map(([k, l, c]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l} <span class="faint">${c}</span></button>`).join("")}</div></div>
       <div class="card"><input id="q" placeholder="Search PO #, vendor, invoice, notes" style="width:300px" value="${esc(term)}"></div>
@@ -2680,6 +2680,11 @@ PAGES["purch-pos"] = async (el, params) => {
     $("#dl").onclick = () => downloadCsv(`purchase-orders-${todayLA()}.csv`, ["PurchaseOrderId", "Vendor", "TotalItems", "TotalQty", "TotalRecievedQty", "SubTotal", "OtherCost", "ShippingCost", "Discount", "Status", "InvoiceNumber", "InvoiceDate", "DateCreated", "TotalReceivedValue", "SubmittedBy", "WharehouseName", "ExpectedOn", "Notes", "Balance", "AmountPaid"],
       list.map((p) => [p.id, p.vendor_name, p.total_items, p.total_qty, p.received_qty, p.subtotal, p.other_cost, p.shipping_cost, p.discount, p.status, p.invoice_number, p.invoice_date, p.created_at ? new Date(p.created_at).toISOString() : "", p.received_value, p.submitted_by, p.warehouse_name, p.expected_on, p.notes, round2c((p.subtotal || 0) - (p.amount_paid || 0)), p.amount_paid].map((x) => x ?? "")));
     needOrderBanner($("#nob-slot"));
+    nySyncBanner($("#ny-slot"), async () => { d = await GET("/purch/pos"); draw(); });
+    if ($("#nypull")) $("#nypull").onclick = async () => {
+      if (!await confirmBox("Pull all POs from 9Yard?", "<p>Every purchase order in 9Yard is copied here with the same PO number, all its lines and its attachments. POs pulled before are refreshed; POs created in this system are never touched. Chrome must be open and logged in to 9Yard on your computer.</p>", "Start")) return;
+      await api("POST", "/purch/nineyard"); toast("Started — runs in the background"); nySyncBanner($("#ny-slot"), async () => { d = await GET("/purch/pos"); draw(); });
+    };
     if ($("#inv")) $("#inv").onclick = () => uploadInvoiceDialog(d.pos, null, async () => { d = await GET("/purch/pos"); draw(); });
     if ($("#up")) $("#up").onclick = () => uploadCsv("purchase_orders", "Purchase orders", async () => { d = await GET("/purch/pos"); draw(); });
     if ($("#upi")) $("#upi").onclick = () => uploadCsv("po_items", "PO items", async () => { d = await GET("/purch/pos"); draw(); });
@@ -3553,6 +3558,25 @@ PAGES.fifo = async (el) => {
   };
   draw();
 };
+
+/** Progress of the 9Yard PO pull; refreshes itself while it runs. */
+async function nySyncBanner(slot, onDone) {
+  if (!slot) return;
+  const st = await GET("/purch/nineyard").catch(() => null);
+  if (!st || !st.status) { slot.innerHTML = ""; return; }
+  const active = ["list", "details", "files"].includes(st.status);
+  if (!active && st.finished && Date.now() - st.finished > 3 * 86400_000) { slot.innerHTML = ""; return; }
+  const pct = st.status === "list" ? 2 : st.status === "details" ? 5 + 80 * (st.next / Math.max(1, st.total)) : st.status === "files" ? 85 + 15 * ((st.filesDone + st.filesFailed) / Math.max(1, st.files)) : 100;
+  slot.innerHTML = `<div class="banner ${st.status === "done" ? (st.errors.length || st.filesFailed ? "warn" : "info") : "info"}"><div class="txt" style="width:100%">
+    <b>${active ? "Pulling purchase orders from 9Yard…" : "9Yard pull finished"}</b> ${st.status === "details" ? `PO ${fmtN(st.next)} of ${fmtN(st.total)}` : st.status === "files" ? `attachments ${fmtN(st.filesDone + st.filesFailed)} of ${fmtN(st.files)}` : st.status === "done" ? `${fmtN(st.total)} POs · ${fmtN(st.filesDone)} attachments copied${st.filesFailed ? ` · ${st.filesFailed} could not be copied (linked to 9Yard instead)` : ""}` : ""}
+    ${st.msg && /waiting/.test(st.msg) ? `<div class="small warn">${esc(st.msg)} — make sure Chrome is open and logged in to 9Yard.</div>` : ""}
+    ${st.conflicts?.length ? `<div class="small">Skipped (number already used by a PO made here): ${st.conflicts.join(", ")}</div>` : ""}
+    ${st.errors?.length ? `<details class="small"><summary>${st.errors.length} problem${st.errors.length === 1 ? "" : "s"}</summary>${st.errors.map(esc).join("<br>")}</details>` : ""}
+    <div class="progress" style="margin-top:6px"><div style="width:${pct}%"></div></div></div></div>`;
+  if (active) setTimeout(() => { if (document.body.contains(slot)) nySyncBanner(slot, onDone); }, 20000);
+  else if (slot.dataset.was === "active") onDone && onDone();
+  slot.dataset.was = active ? "active" : "";
+}
 
 boot();
 })();

@@ -48,5 +48,6 @@ export default {
   async scheduled(_event: ScheduledEvent, env: any, ctx: ExecutionContext) {
     ctx.waitUntil(stub(env).fetch("https://internal/internal/cron"));
     ctx.waitUntil(stub(env).fetch("https://internal/internal/finance"));
+    ctx.waitUntil(stub(env).fetch("https://internal/internal/nineyard"));
   },
 };

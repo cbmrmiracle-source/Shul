@@ -12,6 +12,7 @@ import { invRoutes } from "./inventory_routes";
 import { InvError } from "./inventory";
 import { sendRoutes } from "./sendlists";
 import { applyFifoAvgCost, financeRoutes, financeTick, invalidateFifo } from "./finance";
+import { nySyncRun, startNySync } from "./nineyard_sync";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
 import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
@@ -30,6 +31,7 @@ export class Store extends DurableObject {
   declare env: any;
   private budget = 0;
   private finRunning = false;
+  private nyRunning = false;
   private secretsCache: Record<string, string> | null = null;
   private rulesCache: Map<number, Rule> | null = null;
 
@@ -300,6 +302,14 @@ export class Store extends DurableObject {
     const url = new URL(request.url);
     await this.ensureAlarm(30_000);
     if (url.pathname === "/internal/cron") return Response.json({ ok: true });
+    if (url.pathname === "/internal/nineyard") {
+      const st = this.setting("ny_sync", null);
+      if (this.nyRunning || !st || !["list", "details", "files"].includes(st.status)) return Response.json({ ok: true, skipped: true });
+      this.nyRunning = true;
+      try { const r = await nySyncRun(this); this.persistWrites(); console.log("nineyard", JSON.stringify({ status: r?.status, next: r?.next, total: r?.total, files: r?.filesDone, msg: r?.msg })); return Response.json({ ok: true }); }
+      catch (e: any) { this.log("nineyard", e.message || String(e)); return Response.json({ ok: false }); }
+      finally { this.nyRunning = false; }
+    }
     if (url.pathname === "/internal/finance") {
       // its own invocation (own CPU allowance), started by the 5-minute cron
       if (this.finRunning || !this.amz.mode()) return Response.json({ ok: true, skipped: true });
@@ -924,6 +934,14 @@ export class Store extends DurableObject {
     if (path === "/api/audit") { admin(); return this.all(`SELECT * FROM audit ORDER BY id DESC LIMIT 300`); }
 
     if (write && /^\/api\/(inv|purch)\//.test(path)) invalidateFifo();
+    if (path === "/api/purch/nineyard" && method === "GET") return this.setting("ny_sync", null) || {};
+    if (path === "/api/purch/nineyard" && method === "POST") {
+      if (!["admin", "manager"].includes(me.role)) throw new HttpError(403, "Managers only.");
+      const st = this.setting("ny_sync", null);
+      if (st && ["list", "details", "files"].includes(st.status)) return st;
+      this.audit(who, "nineyard.pull", {});
+      return startNySync(this);
+    }
     const inv = await invRoutes(this, request, path, method, q, body, who);
     if (inv !== undefined) return inv;
     const snd = await sendRoutes(this, request, path, method, q, body, who, me.role);

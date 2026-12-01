@@ -70,6 +70,22 @@ export class Amazon {
     return { status: res.status, body: b };
   }
 
+  /** Calls any commerce-mcp tool (e.g. the 9Yard ones) and returns its parsed JSON result. */
+  async tool(name: string, args: Record<string, any>): Promise<any> {
+    const secret = this.getSecret("COMMERCE_MCP_SECRET");
+    if (!this.env.COMMERCE || !secret) throw new Error("The commerce connection isn't set up.");
+    this.calls++;
+    const res = await this.env.COMMERCE.fetch(`https://commerce-mcp/mcp/${secret}`, {
+      method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    if (!res.ok) throw new Error(`commerce-mcp HTTP ${res.status}`);
+    const j: any = await res.json();
+    const text: string = j.result?.content?.[0]?.text ?? j.error?.message ?? "";
+    if (j.result?.isError || j.error) throw new Error(text.replace(/^Error:\s*/, "").slice(0, 300));
+    try { return JSON.parse(text); } catch { throw new Error(`Unreadable answer from ${name} (${text.length} chars)`); }
+  }
+
   private async viaMcp(method: string, path: string, q: Record<string, string>, body?: any): Promise<SpResult> {
     const secret = this.getSecret("COMMERCE_MCP_SECRET");
     const res = await this.env.COMMERCE.fetch(`https://commerce-mcp/mcp/${secret}`, {
