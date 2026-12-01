@@ -239,7 +239,7 @@ export class Store extends DurableObject {
     }, 0.97);
 
     await this.task("fifo_costs", 24 * HOUR, async () => `${applyFifoAvgCost(this)} product costs updated`, 0.8);
-    if (this.secret("ADS_REFRESH_TOKEN")) await this.task("ads", 6 * HOUR, () => adsTick(this), 0.8);
+    await this.task("ads", 6 * HOUR, () => adsTick(this), 0.8);
     await this.task("fba_shipments", 2 * HOUR, async () => (await syncShipments(this)) ? "synced" : false, 0.9);
     await this.task("ship_target", 5 * MIN, async () => { await runTargeting(this); return ""; }, 0.97);
     try { await processOfferBatch(this); } catch (e: any) { if (!(e instanceof RateLimited)) this.log("offers", e.message); }

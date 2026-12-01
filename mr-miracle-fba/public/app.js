@@ -3580,43 +3580,26 @@ async function nySyncBanner(slot, onDone) {
   slot.dataset.was = active ? "active" : "";
 }
 
-/** Settings → Connections: Amazon Ads (separate login from Seller Central). */
+/** Settings → Connections: Amazon Ads — the login lives in commerce-mcp, next to the Seller Central one. */
 async function adsCard(el, d) {
   if (!el) return;
-  const msg = new URLSearchParams(location.hash.split("?")[1] || "").get("ads");
-  if (msg) { toast(msg === "connected" ? "Amazon Ads connected" : msg, msg !== "connected"); history.replaceState(null, "", "#/settings"); }
   const st = await GET("/ads/status").catch(() => null);
   if (!st) { el.innerHTML = "<h2>Amazon Ads</h2><p class='small muted'>Not available.</p>"; return; }
-  const sec = d.secrets, isAdmin = d.isAdmin;
-  const stB = (k) => sec[k] === "worker-secret" ? '<span class="badge good">set (Worker secret)</span>' : sec[k] ? '<span class="badge good">set</span>' : '<span class="badge">not set</span>';
-  const cb = `${location.origin}/api/ads/callback`;
+  const isAdmin = d.isAdmin, cm = st.commerce;
   el.innerHTML = `<h2>Amazon Ads</h2>
-    <p class="row"><span class="dot ${st.connected && st.profile ? "good" : "bad"}"></span><b>${st.connected ? (st.profile ? `Connected — ${esc(st.profile.name || "profile")} (${esc(st.profile.countryCode || "")} ${esc(st.profile.type || "")})` : "Connected — pick a profile") : "Not connected"}</b></p>
-    ${st.range?.n ? `<p class="small">Ad data from ${dayFmt(st.range.a)} to ${dayFmt(st.range.b)} · ${fmt$0(st.range.spend)} spend${st.last ? ` · last pull ${dt(st.last.at)}` : ""}${st.jobs?.length ? ` · ${st.jobs.length} report${st.jobs.length === 1 ? "" : "s"} being prepared by Amazon` : ""}</p>` : st.connected ? `<p class="small muted">${st.jobs?.length ? `Amazon is preparing ${st.jobs.length} reports (a few minutes)…` : "First pull starts within an hour."}</p>` : ""}
-    <details ${st.hasKeys ? "" : "open"}><summary class="small"><b>One-time setup</b> (about 10 minutes, plus Amazon's approval)</summary><ol class="small" style="padding-left:18px;line-height:1.6">
-      <li>At <b>advertising.amazon.com → Tools/Partner Network → API</b> (or <span class="mono">advertising.amazon.com/API/docs</span> → “Onboarding”), apply for <b>Amazon Ads API</b> access for your advertising account. Approval usually takes a few days.</li>
-      <li>At <b>developer.amazon.com → Login with Amazon → Create a new security profile</b> (name it “Mr Miracle FBA System”). In its <b>Web Settings</b>, add this <b>Allowed Return URL</b>:<br><span class="mono" style="user-select:all">${esc(cb)}</span></li>
-      <li>Copy that security profile's <b>Client ID</b> and <b>Client Secret</b> into the boxes below and Save (give Amazon the same Client ID on the API application).</li>
-      <li>Click <b>Connect Amazon Ads</b>, sign in with the account that runs your ads and allow access.</li></ol>
-      <p class="small muted">After that, the system pulls daily Sponsored Products and Sponsored Display spend per SKU and Sponsored Brands spend, updating the last 14 days every day. Amazon keeps about 90 days of ad reports — for older months use “Upload ads data” on Profit &amp; loss.</p></details>
-    ${isAdmin ? `<div class="form-grid" style="margin-top:8px"><label class="f">Client ID ${stB("ADS_CLIENT_ID")}<input id="ad-id" autocomplete="off" placeholder="${sec.ADS_CLIENT_ID ? "•••• (leave blank to keep)" : "amzn1.application-oa2-client…"}"></label>
-      <label class="f">Client Secret ${stB("ADS_CLIENT_SECRET")}<input id="ad-sec" type="password" autocomplete="off" placeholder="${sec.ADS_CLIENT_SECRET ? "•••• (leave blank to keep)" : "paste secret"}"></label></div>
-      <div class="row" style="margin-top:10px;flex-wrap:wrap"><button id="ad-save">Save keys</button>
-        <button class="primary" id="ad-con" ${st.hasKeys ? "" : "disabled"}>${st.connected ? "Reconnect" : "Connect Amazon Ads"}</button>
-        ${st.connected ? `<button id="ad-prof">Choose profile</button><button id="ad-sync">Pull now</button><button class="danger" id="ad-dis">Disconnect</button>` : ""}</div>` : `<p class="small muted">Only admins can change connections.</p>`}`;
+    <p class="row"><span class="dot ${st.connected ? "good" : "bad"}"></span><b>${st.connected ? `Connected — ${esc(st.profile?.name || st.profile?.profileId || "")} (${esc(st.profile?.countryCode || "")} ${esc(st.profile?.type || "")})` : cm?.connected ? "Connected — pick a profile on the setup page" : "Not connected"}</b> <span class="muted small">via your commerce-mcp Worker</span></p>
+    ${st.range?.n ? `<p class="small">Ad data from ${dayFmt(st.range.a)} to ${dayFmt(st.range.b)} · ${fmt$0(st.range.spend)} spend${st.last ? ` · last pull ${dt(st.last.at)}` : ""}${st.jobs?.length ? ` · ${st.jobs.length} report${st.jobs.length === 1 ? "" : "s"} being prepared by Amazon` : ""}</p>` : st.connected ? `<p class="small muted">${st.jobs?.length ? `Amazon is preparing ${st.jobs.length} reports (a few minutes)…` : "First pull starts within the hour."}</p>` : ""}
+    <p class="small muted">Amazon keeps ads in a separate system from Seller Central, so it needs its own one-time permission. It's stored in your commerce-mcp Worker next to the Seller Central login, so every tool (this system, Claude) can use it.</p>
+    <ol class="small" style="padding-left:18px;line-height:1.6">
+      <li>Apply for <b>Amazon Ads API</b> access for your advertising account (advertising.amazon.com → API / Partner Network). Approval usually takes a few days.</li>
+      <li>At <b>developer.amazon.com → Login with Amazon</b>, create a security profile and add the <b>Allowed Return URL</b> shown on the setup page.</li>
+      <li>On the setup page: paste the profile's Client ID and Secret, click <b>Connect Amazon Ads</b>, sign in, and pick your profile.</li></ol>
+    ${isAdmin ? `<div class="row" style="flex-wrap:wrap"><button class="primary" id="ad-setup">Open Ads setup page</button>${st.connected ? `<button id="ad-sync">Pull now</button>` : ""}<button id="ad-refresh">Check again</button></div>
+      <p class="tiny faint">The setup page address contains your commerce-mcp secret — don't share it.</p>` : `<p class="small muted">Only admins can change connections.</p>`}`;
   if (!isAdmin) return;
-  $("#ad-save", el).onclick = async () => { const a = $("#ad-id", el).value.trim(), b = $("#ad-sec", el).value.trim(); if (!a && !b) return toast("Paste the Client ID and Secret first.", true); await api("PUT", "/system/connections", { ADS_CLIENT_ID: a, ADS_CLIENT_SECRET: b }); toast("Saved"); route(); };
-  $("#ad-con", el).onclick = () => { location.href = "/api/ads/connect"; };
+  $("#ad-setup", el).onclick = async () => { try { const r = await GET("/ads/setup-link"); window.open(r.url, "_blank", "noopener"); } catch (e) { toast(e.message, true); } };
+  $("#ad-refresh", el).onclick = () => adsCard(el, d);
   if ($("#ad-sync", el)) $("#ad-sync", el).onclick = async () => { try { const r = await api("POST", "/ads/sync"); toast(r.r === false ? "Requested — Amazon prepares the reports in a few minutes" : String(r.r)); adsCard(el, d); } catch (e) { toast(e.message, true); } };
-  if ($("#ad-dis", el)) $("#ad-dis", el).onclick = async () => { if (await confirmBox("Disconnect Amazon Ads?", "<p>Ad data already pulled stays. Daily pulls stop.</p>", "Disconnect")) { await api("POST", "/ads/disconnect"); adsCard(el, d); } };
-  if ($("#ad-prof", el)) $("#ad-prof", el).onclick = async () => {
-    try {
-      const ps = await GET("/ads/profiles");
-      const m = modal(`<h2>Amazon Ads profile</h2><div class="stack">${ps.map((p, i) => `<label class="opt-card"><input type="radio" name="ap" value="${i}" ${String(p.profileId) === String(st.profile?.profileId) ? "checked" : ""}><div><b>${esc(p.name || p.profileId)}</b><div class="small muted">${esc(p.countryCode)} · ${esc(p.type)} · ${esc(p.profileId)}</div></div></label>`).join("") || "<p>No profiles found for this login.</p>"}</div>
-        <div class="foot"><button data-close>Cancel</button><button class="primary" id="ap-ok">Use this profile</button></div>`);
-      $("#ap-ok", m.el).onclick = async () => { const c = $("input[name=ap]:checked", m.el); if (!c) return; await api("PUT", "/ads/profile", ps[Number(c.value)]); m.close(); toast("Profile saved — pulling ad data"); adsCard(el, d); };
-    } catch (e) { toast(e.message, true); }
-  };
 }
 
 boot();

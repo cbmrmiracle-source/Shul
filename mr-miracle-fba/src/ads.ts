@@ -32,7 +32,24 @@ async function token(S: Store): Promise<string> {
   return j.access_token;
 }
 
+/** Ads goes through commerce-mcp (where the Ads login lives) unless this system has its own Ads login. */
+const direct = (S: Store) => !!S.secret("ADS_REFRESH_TOKEN");
+async function viaCommerce(S: Store) {
+  const c = (S as any).adsCommerce as { v: any; at: number } | undefined;
+  if (c && Date.now() - c.at < 10 * 60_000) return c.v;
+  let v: any = null;
+  try { v = S.amz.mode() === "commerce-mcp" ? await S.amz.tool("amazon_ads_status", {}) : null; } catch { v = null; }
+  (S as any).adsCommerce = { v, at: Date.now() };
+  return v;
+}
 async function ads(S: Store, method: string, path: string, body?: any, contentType = "application/json", scope = true): Promise<any> {
+  if (!direct(S)) {
+    const r = await S.amz.tool("amazon_ads_request", { method, path, body, contentType: body !== undefined ? contentType : undefined, profileScope: scope });
+    const j = r.body;
+    if (r.status === 425 && j?.detail) return { duplicate: j.detail };
+    if (r.status < 200 || r.status >= 300) throw new Error(`Amazon Ads ${method} ${path} → ${r.status}: ${j?.message || j?.details || j?.code || JSON.stringify(j).slice(0, 200)}`);
+    return j;
+  }
   const h: Record<string, string> = { Authorization: `Bearer ${await token(S)}`, "Amazon-Advertising-API-ClientId": S.secret("ADS_CLIENT_ID")!, accept: "application/json" };
   if (scope) { const p = S.setting("ads_profile", null); need(p?.profileId, "Pick the Amazon Ads profile in Settings → Connections."); h["Amazon-Advertising-API-Scope"] = String(p.profileId); }
   if (body !== undefined) h["content-type"] = contentType;
@@ -44,17 +61,20 @@ async function ads(S: Store, method: string, path: string, body?: any, contentTy
   return j;
 }
 
-export function adsStatus(S: Store) {
+export async function adsStatus(S: Store) {
+  const cm = direct(S) ? null : await viaCommerce(S);
+  const origin = S.publicOrigin() || "";
   return {
-    hasKeys: !!(S.secret("ADS_CLIENT_ID") && S.secret("ADS_CLIENT_SECRET")), connected: !!S.secret("ADS_REFRESH_TOKEN"),
-    profile: S.setting("ads_profile", null), jobs: S.setting("ads_jobs", []), last: S.setting("ads_last", null),
+    via: direct(S) ? "direct" : "commerce", commerce: cm, commerceSetup: origin.includes("mr-miracle-fba.") ? origin.replace("mr-miracle-fba.", "commerce-mcp.") + "/ads/setup/" : null,
+    hasKeys: !!(S.secret("ADS_CLIENT_ID") && S.secret("ADS_CLIENT_SECRET")), connected: direct(S) ? true : !!(cm?.connected && cm?.profile),
+    profile: direct(S) ? S.setting("ads_profile", null) : cm?.profile || null, jobs: S.setting("ads_jobs", []), last: S.setting("ads_last", null),
     range: S.one(`SELECT MIN(day) a, MAX(day) b, ROUND(SUM(spend),2) spend, COUNT(*) n FROM ad_api`),
   };
 }
 
 /** Background: request missing/recent windows, poll pending reports, store finished ones. */
 export async function adsTick(S: Store): Promise<string | false> {
-  if (!S.secret("ADS_REFRESH_TOKEN") || !S.setting("ads_profile", null)) return "not connected";
+  if (direct(S) ? !S.setting("ads_profile", null) : !(await viaCommerce(S))?.profile) return "not connected";
   let jobs: any[] = S.setting("ads_jobs", []);
   const today = S.salesToday();
   // windows: the last 14 days every day (attribution keeps moving), plus a one-time backfill of what Amazon still keeps (~90 days)
@@ -120,7 +140,13 @@ function storeRows(S: Store, job: any, rows: any[]) {
 export async function adsRoutes(S: Store, request: Request, url: URL, path: string, method: string, body: () => Promise<any>, who: string, role: string): Promise<any> {
   if (!path.startsWith("/api/ads/") || path === "/api/ads/import" || path === "/api/ads/summary") return undefined;
   const admin = role === "admin";
-  if (path === "/api/ads/status") return adsStatus(S);
+  if (path === "/api/ads/status") { (S as any).adsCommerce = undefined; return adsStatus(S); }
+  if (path === "/api/ads/setup-link" && method === "GET") {
+    need(admin, "Admins only.");
+    const st = await adsStatus(S);
+    need(st.commerceSetup && S.secret("COMMERCE_MCP_SECRET"), "Can't work out the commerce-mcp address.");
+    return { url: st.commerceSetup + S.secret("COMMERCE_MCP_SECRET") };
+  }
   if (path === "/api/ads/connect" && method === "GET") {
     need(admin, "Admins only.");
     const id = S.secret("ADS_CLIENT_ID");

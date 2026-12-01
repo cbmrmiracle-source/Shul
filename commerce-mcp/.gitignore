@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.dev.vars
+bridge/config.json
+bridge/profile/
+bridge/recordings/
+bridge/downloads/
+bridge/chrome-profile/
+MY-SECRETS.json
+worker/src/bridge-files.ts
