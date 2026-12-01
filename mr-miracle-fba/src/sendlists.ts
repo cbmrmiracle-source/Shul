@@ -102,6 +102,31 @@ export function summary(items: any[], maxPallets: number) {
   };
 }
 
+/** Pasted lines "SKU qty" / "ASIN qty" (tab, comma or space before the qty). An ASIN with several SKUs
+ *  goes to its active FBA SKU that sells most. */
+export function parsePaste(S: Store, text: string) {
+  const items: { sku: string; qty: number }[] = [], bad: { line: string; reason: string }[] = [], picked: { line: string; sku: string; of: number }[] = [];
+  const y = addDays(S.salesToday(), -1);
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^(.*?)[\t,;]+\s*(\d+(?:\.\d+)?)\s*$/) || line.match(/^(.*\S)\s+(\d+(?:\.\d+)?)$/);
+    if (!m) { bad.push({ line, reason: "needs a quantity at the end" }); continue; }
+    const id = m[1].trim().replace(/^["']|["']$/g, ""), qty = Math.round(Number(m[2]));
+    if (!(qty > 0)) { bad.push({ line, reason: "quantity must be more than 0" }); continue; }
+    let sku = S.one(`SELECT sku FROM products WHERE sku=?`, id)?.sku || S.one(`SELECT sku FROM products WHERE lower(sku)=lower(?)`, id)?.sku;
+    if (!sku) {
+      const c = S.all(`SELECT p.sku, p.status, p.fulfillment, COALESCE((SELECT SUM(units) FROM sales_daily s WHERE s.sku=p.sku AND s.day > ?), 0) u30
+                       FROM products p WHERE p.asin=? OR p.fnsku=? ORDER BY (p.fulfillment='FBA') DESC, (p.status LIKE 'Active%') DESC, u30 DESC, p.sku`, addDays(y, -30), id.toUpperCase(), id.toUpperCase());
+      if (!c.length) { bad.push({ line, reason: "unknown SKU / ASIN" }); continue; }
+      sku = c[0].sku;
+      if (c.length > 1) picked.push({ line, sku: sku!, of: c.length });
+    }
+    items.push({ sku: sku!, qty });
+  }
+  return { items, bad, picked };
+}
+
 function addItems(S: Store, listId: number, items: { sku: string; qty: number; style?: string; note?: string }[], user: string) {
   const now = Date.now();
   let sort = S.one(`SELECT COALESCE(MAX(sort), 0) m FROM send_items WHERE list_id=?`, listId).m;
@@ -122,6 +147,7 @@ export async function sendRoutes(S: Store, request: Request, path: string, metho
   if (!path.startsWith("/api/send/")) return undefined;
   const isMgr = role === "admin" || role === "manager";
 
+  if (path === "/api/send/check" && method === "POST") { const b = await body(); return parsePaste(S, b.text || ""); }
   if (path === "/api/send/lists" && method === "GET") {
     const lists = S.all(`SELECT l.*, (SELECT COUNT(*) FROM send_items WHERE list_id=l.id) lines, (SELECT COALESCE(SUM(qty),0) FROM send_items WHERE list_id=l.id) units
                          FROM send_lists l ORDER BY (l.status='open') DESC, l.id DESC LIMIT 300`);
@@ -138,10 +164,11 @@ export async function sendRoutes(S: Store, request: Request, path: string, metho
       S.run(`INSERT INTO send_lists (name, created_at, created_by, status, note) VALUES (?,?,?,'open',?)`, name, Date.now(), who, b.note || null);
       id = S.one(`SELECT MAX(id) id FROM send_lists`).id;
     }
-    const r = addItems(S, id, b.items || [], who);
+    const pv = b.text ? parsePaste(S, b.text) : null;
+    const r = addItems(S, id, pv ? pv.items : b.items || [], who);
     applyAutoStatus(S, listItems(S, id), who);
     S.audit(who, "send.add", { id, ...r });
-    return { ok: true, id, ...r };
+    return { ok: true, id, ...r, bad: pv?.bad || [], picked: pv?.picked || [] };
   }
   const lm = path.match(/^\/api\/send\/lists\/(\d+)(?:\/([a-z]+))?$/);
   if (lm) {
@@ -171,10 +198,12 @@ export async function sendRoutes(S: Store, request: Request, path: string, metho
     }
     if (sub === "add" && method === "POST") {
       const b = await body();
-      const r = addItems(S, id, b.items || [], who);
+      const pv = b.text ? parsePaste(S, b.text) : null;
+      const r = addItems(S, id, pv ? pv.items : b.items || [], who);
       applyAutoStatus(S, listItems(S, id), who);
-      return { ok: true, ...r };
+      return { ok: true, ...r, bad: pv?.bad || [], picked: pv?.picked || [] };
     }
+
     if (sub === "duplicate" && method === "POST") {
       // new list with the lines that haven't gone into a shipment yet (the sheet's "Duplicate" button)
       const b = await body();

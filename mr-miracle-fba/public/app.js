@@ -3190,10 +3190,7 @@ PAGES.send = async (el, params) => {
           <div class="row small" style="flex-wrap:wrap;gap:4px">${d.statuses.filter((s) => l.byStatus[s]).map((s) => `${sPill(s)}<b>${l.byStatus[s]}</b>`).join(" ")}</div></a>`;
       }).join("") || `<div class="card empty-state"><p>No ${tab === "all" ? "" : tab} send lists.</p></div>`}</div>`;
     $$("[data-t]").forEach((b) => b.onclick = () => { tab = b.dataset.t; draw(); });
-    if ($("#new")) $("#new").onclick = async () => {
-      const name = new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric" });
-      try { const r = await api("POST", "/send/lists", { name, items: [] }); location.hash = `#/send?id=${r.id}`; } catch (e) { toast(e.message, true); }
-    };
+    if ($("#new")) $("#new").onclick = () => pasteToSendList(null, (r, stay) => { if (!stay) location.hash = `#/send?id=${r.id}`; });
   };
   draw();
 };
@@ -3225,7 +3222,7 @@ async function sendListPage(el, id) {
       <div class="card"><div class="row between" style="flex-wrap:wrap;gap:10px">
         <div class="row" style="flex-wrap:wrap;gap:6px"><button class="fchip ${!filt ? "on" : ""}" data-f="">All <b>${items.length}</b></button>${d.statuses.filter((s) => S.byStatus[s]).map((s) => `<button class="fchip ${filt === s ? "on" : ""}" data-f="${esc(s)}">${sPill(s)} <b>${S.byStatus[s]}</b></button>`).join("")}</div>
         <input id="q" placeholder="Search SKU, ASIN, description, FBA ID" style="width:260px" value="${esc(term)}"></div>
-        ${canShip() && open ? `<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><div id="addpk" style="width:340px"></div><input id="addq" type="number" min="1" class="w-num" placeholder="qty"><button id="addgo">+ Add SKU</button></div>` : ""}</div>
+        ${canShip() && open ? `<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><div id="addpk" style="width:340px"></div><input id="addq" type="number" min="1" class="w-num" placeholder="qty"><button id="addgo">+ Add SKU</button><button class="primary" id="paste">Paste list…</button></div>` : ""}</div>
       <div class="card hidden" id="selbar" style="position:sticky;top:8px;z-index:20;border-color:var(--brand-2)"><div class="row between" style="flex-wrap:wrap;gap:8px">
         <b id="selcount"></b>
         <div class="row" style="gap:8px;flex-wrap:wrap">${canShip() ? `<select id="bulkst"><option value="">Set status…</option>${d.statuses.map((s) => `<option>${esc(s)}</option>`).join("")}<option value="auto">↺ Back to automatic</option></select>
@@ -3297,6 +3294,7 @@ async function sendListPage(el, id) {
         try { await api("POST", `/send/lists/${id}/add`, { items: [{ sku: pick, qty: Number($("#addq").value) }] }); await reload(); } catch (e) { toast(e.message, true); }
       };
     }
+    if ($("#paste")) $("#paste").onclick = () => pasteToSendList(id, () => reload());
     if ($("#dup")) $("#dup").onclick = () => {
       const today = new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric" });
       const m = modal(`<h2>Duplicate list</h2><label class="f">New list name<input id="dn" value="${esc(today)}"></label>
@@ -3350,7 +3348,6 @@ PAGES["send-pack"] = async (el) => {
       { k: "style", l: "Style", f: (r) => canShip() ? `<select data-k="style" data-a="${r.asin}"><option value="">—</option>${["Packing", "Label Only"].map((s) => `<option ${s === r.style ? "selected" : ""}>${s}</option>`).join("")}</select>` : esc(r.style || "") },
       { k: "case_units", l: "Units per case", n: 1, f: (r) => canShip() ? `<input class="w-num" type="number" step="any" data-k="caseUnits" data-a="${r.asin}" value="${r.case_units ?? ""}">` : fmtN(r.case_units) },
       { k: "pallet_units", l: "Units per pallet", n: 1, f: (r) => canShip() ? `<input class="w-num" type="number" step="any" data-k="palletUnits" data-a="${r.asin}" value="${r.pallet_units ?? ""}">` : fmtN(r.pallet_units) },
-      { k: "priority", l: "Order of importance", n: 1, f: (r) => canShip() ? `<input class="w-num" type="number" data-k="priority" data-a="${r.asin}" value="${r.priority ?? ""}">` : (r.priority ?? "") },
     ], list, { sort: "asin", dir: 1, after: (t) => $$("[data-a]", t).forEach((x) => x.onchange = async () => {
       const r = rows.find((y) => y.asin === x.dataset.a);
       const nv = { asin: r.asin, style: r.style, caseUnits: r.case_units, palletUnits: r.pallet_units, priority: r.priority, [x.dataset.k]: x.value };
@@ -3358,8 +3355,8 @@ PAGES["send-pack"] = async (el) => {
     }) });
     $$("#seg button").forEach((b) => b.onclick = () => { f = b.dataset.f; draw(); });
     $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); $("#q").focus(); }, 250);
-    $("#dl").onclick = () => downloadCsv(`pack-settings-${todayLA()}.csv`, ["ASIN", "Style", "UnitsPerCase", "UnitsPerPallet", "Priority", "Title", "SKUs"], rows.map((r) => [r.asin, r.style || "", r.case_units ?? "", r.pallet_units ?? "", r.priority ?? "", r.title || "", r.skus || ""]));
-    if ($("#up")) $("#up").onclick = () => uploadCsvTo("/send/pack/import", "Pack settings", ["ASIN", "Style", "UnitsPerCase", "UnitsPerPallet", "Priority"], async () => { rows = await GET("/send/pack"); draw(); });
+    $("#dl").onclick = () => downloadCsv(`pack-settings-${todayLA()}.csv`, ["ASIN", "Style", "UnitsPerCase", "UnitsPerPallet", "Title", "SKUs"], rows.map((r) => [r.asin, r.style || "", r.case_units ?? "", r.pallet_units ?? "", r.title || "", r.skus || ""]));
+    if ($("#up")) $("#up").onclick = () => uploadCsvTo("/send/pack/import", "Pack settings", ["ASIN", "Style", "UnitsPerCase", "UnitsPerPallet"], async () => { rows = await GET("/send/pack"); draw(); });
     if ($("#sv")) $("#sv").onclick = async () => { const v = $("#as").value; try { await api("PUT", "/send/settings", { maxPallets: $("#mp").value, autoStatus: v === "auto" ? null : v === "1" }); toast("Saved"); } catch (e) { toast(e.message, true); } };
   };
   draw();
@@ -3753,6 +3750,34 @@ async function stockUploadDialog(done) {
       } catch (e) { toast(e.message, true); }
     };
     inp.click();
+  };
+}
+
+/** Paste "SKU qty" / "ASIN qty" lines into a send list (new or existing). */
+function pasteToSendList(listId, done) {
+  const today = new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric" });
+  const m = modal(`<h2>${listId ? "Paste products into this list" : "New send list"}</h2>
+    ${listId ? "" : `<label class="f">List name<input id="pl-n" value="${esc(today)}"></label>`}
+    <label class="f" style="margin-top:8px">One product per line — SKU or ASIN, then the quantity
+      <textarea id="pl-t" rows="12" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace" placeholder="MrM 4lb K Bag Pk 100 A  270&#10;B07D91971R  1500&#10;Dart 6JL case of 1000, 44"></textarea></label>
+    <p class="small muted">Space, tab or comma before the quantity all work (copy two columns straight from a sheet). An ASIN with more than one SKU goes to its active FBA SKU that sells most. A SKU listed twice is added up.</p>
+    <div id="pl-res"></div>
+    <div class="foot"><button id="pl-chk" style="margin-right:auto">Check</button><button data-close>Cancel</button><button class="primary" id="pl-ok">${listId ? "Add to list" : "Create list"}</button></div>`, true);
+  const show = (r, added) => {
+    $("#pl-res", m.el).innerHTML = `${added ? `<div class="banner info"><div class="txt"><b>${added}</b></div></div>` : `<p class="small"><b>${r.items.length}</b> line${r.items.length === 1 ? "" : "s"} OK</p>`}
+      ${r.picked?.length ? `<div class="banner info"><div class="txt small">${r.picked.map((p) => `<span class="mono">${esc(p.line)}</span> → <b>${esc(p.sku)}</b> <span class="faint">(1 of ${p.of} SKUs on that ASIN)</span>`).join("<br>")}</div></div>` : ""}
+      ${r.bad?.length ? `<div class="banner warn"><div class="txt small"><b>${r.bad.length} line${r.bad.length === 1 ? "" : "s"} not added</b> — fix them in the box and add again:<br>${r.bad.map((b) => `<span class="mono">${esc(b.line)}</span> — ${esc(b.reason)}`).join("<br>")}</div></div>` : ""}`;
+  };
+  $("#pl-chk", m.el).onclick = async () => { try { show(await api("POST", "/send/check", { text: $("#pl-t", m.el).value })); } catch (e) { toast(e.message, true); } };
+  $("#pl-ok", m.el).onclick = async () => {
+    const text = $("#pl-t", m.el).value;
+    if (!text.trim()) return toast("Paste some lines first.", true);
+    try {
+      const r = listId ? await api("POST", `/send/lists/${listId}/add`, { text }) : await api("POST", "/send/lists", { name: $("#pl-n", m.el).value, text });
+      const msg = `${r.added} added${r.merged ? ` · ${r.merged} added onto lines already on the list` : ""}`;
+      if (r.bad.length || r.picked.length) { show(r, msg); $("#pl-t", m.el).value = r.bad.map((b) => b.line).join("\n"); if (!listId) listId = r.id; $("#pl-ok", m.el).textContent = "Add to list"; done && done(r, true); }
+      else { m.close(); toast(msg); done && done(r); }
+    } catch (e) { toast(e.message, true); }
   };
 }
 
