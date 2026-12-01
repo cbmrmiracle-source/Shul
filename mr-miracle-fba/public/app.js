@@ -2328,7 +2328,7 @@ PAGES["inv-products"] = async (el, params) => {
     if (f === "novendor") rows = rows.filter((p) => !p.vendor);
     if (term) rows = rows.filter((p) => (p.name + " " + (p.title || "") + " " + (p.upc || "") + " " + p.skus.join(" ")).toLowerCase().includes(term));
     const act = P.filter((p) => p.active);
-    el.innerHTML = header("Products", "Physical items you stock — every SKU is mapped to these", canEdit() ? `<button id="up">Upload CSV</button><button id="dl">Download CSV</button><button class="primary" id="new">New product</button>` : `<button id="dl">Download CSV</button>`) + `
+    el.innerHTML = header("Products", "Physical items you stock — every SKU is mapped to these", (canShip() ? `<button id="stk">Upload stock</button>` : "") + (canEdit() ? `<button id="up">Upload CSV</button><button id="dl">Download CSV</button><button class="primary" id="new">New product</button>` : `<button id="dl">Download CSV</button>`)) + `
       <div class="grid g4" style="margin-bottom:16px">${kpi("Products", fmtN(act.length), `${fmtN(act.filter((p) => !p.skus.length).length)} not mapped to any SKU`)}
         ${kpi("Units in warehouse", fmtN(act.reduce((a, p) => a + p.onHand, 0)), `${fmtN(act.reduce((a, p) => a + p.reserved, 0))} in shipments · ${fmtN(act.reduce((a, p) => a + p.free, 0))} available · ${fmtC(act.reduce((a, p) => a + p.value, 0))}`)}
         ${kpi("Inbound on POs", fmtN(act.reduce((a, p) => a + p.inbound, 0)), fmtC(act.reduce((a, p) => a + p.inbound * (p.avg_cost || 0), 0)))}
@@ -2357,6 +2357,7 @@ PAGES["inv-products"] = async (el, params) => {
       ["ItemId", "ImageUrl", "Title", "Product ID", "Upc", "AveragePrice", "VendorCost", "WarehouseStock", "InShipments", "InboundStock", "FbaQty", "TotalStock", "StockValue", "SuggestedQuantity", "SKU's", "SkusMapped", "Vendor"],
       P.map((p) => [p.id, p.image || "", p.title || "", p.name, p.upc || "", p.avg_cost, p.vendor?.price ?? "", p.onHand, p.reserved, p.inbound, p.fba, p.total, p.value, p.suggested, p.skus.length, p.skus.join(" ,"), p.vendor?.name || ""]));
     if ($("#up")) $("#up").onclick = () => uploadCsv("products", "Products", async () => { d = await GET("/inv/products"); draw(); });
+    if ($("#stk")) $("#stk").onclick = () => stockUploadDialog(async () => { d = await GET("/inv/products"); draw(); });
     if ($("#new")) $("#new").onclick = () => editProduct({}, async (id) => { location.hash = "#/inv-products?id=" + id; });
   };
   draw();
@@ -2985,10 +2986,13 @@ PAGES["inv-import"] = async (el) => {
     <div class="card"><p class="small muted" style="margin-top:0">When loading everything for the first time, go top to bottom — each list needs the ones above it (vendor items need products and vendors, and so on). Stock quantities in files are ignored: stock comes from receiving and adjustments.</p>
     ${steps.map(([k, l, f], i) => `<div class="row between" style="padding:10px 0;border-bottom:1px solid var(--line-2)"><div><b>${i + 1}. ${l}</b><div class="small faint">${esc(f)}</div></div>
       <div class="row"><span class="small" id="r-${k}"></span><button class="sm" data-t="${k}">Template</button>${canEdit() ? `<button data-k="${k}" data-l="${esc(l)}">Upload</button>` : ""}</div></div>`).join("")}</div>
+    <div class="card"><div class="row between"><div><b>Stock on hand</b><div class="small faint">Download a count sheet, fill in what's on the shelf, upload — sets (or adds to) warehouse stock with its value</div></div>
+      <div class="row">${canShip() ? `<button class="primary" id="stk">Upload stock</button>` : ""}</div></div></div>
     <div class="card"><div class="card-h"><h2>Company logo</h2></div>
       <div class="row" style="gap:18px"><img src="/api/purch/logo?t=${Date.now()}" alt="Logo" style="height:90px;width:auto;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px">
       <div><p class="small muted" style="margin:0 0 8px">Printed on purchase orders. PNG, JPG or SVG up to 2 MB.</p>${isAdmin ? `<button id="lg">Upload logo</button> <button class="sm" id="lgr">Use default</button>` : `<span class="small faint">Only an admin can change it.</span>`}</div></div></div>`;
   $$("[data-t]").forEach((b) => b.onclick = () => downloadTemplate(b.dataset.t));
+  if ($("#stk")) $("#stk").onclick = () => stockUploadDialog();
   $$("[data-k]").forEach((b) => b.onclick = () => uploadCsv(b.dataset.k, b.dataset.l, (r, mode) => { $(`#r-${b.dataset.k}`).innerHTML = `<span class="good">✓ ${mode}: ${fmtN(r.added)} added · ${fmtN(r.updated)} updated</span> <span class="faint">${fmtN(r.skipped)} skipped</span>`; }));
   if ($("#lg")) $("#lg").onclick = () => {
     const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*";
@@ -3712,6 +3716,45 @@ PAGES.overview = async (el) => {
       options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmt$(c.raw) } } }, scales: { y: { ticks: { callback: (v) => fmt$0(v) } } } } });
   }
 };
+
+/** Bulk stock: download a count sheet, fill in counts, upload (set counts or add). */
+async function stockUploadDialog(done) {
+  const whs = await GET("/inv/warehouses");
+  const act = whs.filter((w) => w.active);
+  const m = modal(`<h2>Upload stock</h2>
+    <div class="stack">
+      <label class="opt-card"><input type="radio" name="sm" value="set" checked><div><b>Set counts (stock take)</b><div class="small muted">The number in the file <b>becomes</b> the stock for that product in that warehouse. Use this for your opening inventory and for stock counts. Blank counts are left alone.</div></div></label>
+      <label class="opt-card"><input type="radio" name="sm" value="add"><div><b>Add to current stock</b><div class="small muted">The number in the file is <b>added</b> (or taken away if negative). For stock that arrived without a PO.</div></div></label>
+    </div>
+    <div class="form-grid" style="margin-top:10px">
+      <label class="f">Count sheet for<select id="sw"><option value="">All warehouses</option>${act.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join("")}</select></label>
+      <label class="f" style="grid-column:span 2">Note (shown on every movement)<input id="sn" placeholder="e.g. Opening stock Dec 2026"></label></div>
+    <p class="small muted">Columns: <b>Product</b> (name as in Products), <b>Warehouse</b> (blank = ${esc(act.find((w) => w.is_default)?.name || "default")}), <b>Count</b>, and optional <b>UnitCost</b> (for units added — re-averages the cost; otherwise the product's average cost is used).</p>
+    <div class="foot"><button id="sdl" style="margin-right:auto">Download count sheet</button><button data-close>Cancel</button><button class="primary" id="sup">Choose file…</button></div>`);
+  $("#sdl", m.el).onclick = async () => {
+    const wid = $("#sw", m.el).value;
+    const rows = await GET("/inv/stock" + (wid ? "?warehouse=" + wid : ""));
+    downloadCsv(`stock-count-${todayLA()}.csv`, ["Product", "Title", "Warehouse", "CurrentQty", "Count", "UnitCost"], rows.map((r) => [r.product, r.title || "", r.warehouse, r.qty, "", ""]));
+  };
+  $("#sup", m.el).onclick = () => {
+    const mode = $("input[name=sm]:checked", m.el).value, note = $("#sn", m.el).value;
+    const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".csv,.txt,text/csv";
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return;
+      try {
+        const r = await api("POST", "/inv/stock-import", { csv: await f.text(), mode, note });
+        m.close();
+        modal(`<h2>Stock ${mode === "set" ? "counts" : "added"}</h2>
+          <p><b>${fmtN(r.changed)}</b> product${r.changed === 1 ? "" : "s"} changed · ${fmtN(r.same)} already right · ${fmtN(r.skipped)} skipped</p>
+          <p>Net change: <b>${r.units > 0 ? "+" : ""}${fmtN(r.units)}</b> units · <b>${fmtC(r.value)}</b></p>
+          ${r.errors.length ? `<div class="banner warn"><div class="txt">${r.errors.map(esc).join("<br>")}</div></div>` : ""}
+          <div class="foot"><a class="btn" href="#/inv-moves">See stock movements</a><button class="primary" data-close>OK</button></div>`);
+        done && done(r);
+      } catch (e) { toast(e.message, true); }
+    };
+    inp.click();
+  };
+}
 
 boot();
 })();

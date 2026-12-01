@@ -251,6 +251,42 @@ export function importCsv(S: Store, kind: string, csv: string, user: string, mod
   return { rows: rows.length, added, updated, skipped, errors };
 }
 
+// ---------- stock counts (bulk) ----------
+/** Rows: Product (name), Warehouse (blank = default), Count/Qty, UnitCost (optional).
+ *  mode "set": the count becomes the stock (stock take / opening balance); "add": the qty is added to what's there. */
+export function importStock(S: Store, csv: string, mode: "set" | "add", user: string, note = "") {
+  const rows = rowsOf(csv);
+  const defWh = defaultWh(S);
+  let changed = 0, same = 0, skipped = 0, units = 0, value = 0;
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  S.ctx.storage.transactionSync(() => {
+    for (const [i, o] of rows.entries()) {
+      const name = pick(o, "Product", "ProductName", "Product ID", "Name", "Item");
+      const raw = pick(o, "Count", "NewCount", "Qty", "Quantity", "Stock", "OnHand");
+      if (!name && !raw) continue;
+      if (raw === "") { skipped++; continue; } // blank count = not counted, leave as is
+      const p = S.one(`SELECT id, avg_cost FROM inv_products WHERE name=?`, name) || S.one(`SELECT id, avg_cost FROM inv_products WHERE ext_id=?`, pick(o, "ItemId"));
+      if (!p) { skipped++; if (errors.length < 20) errors.push(`Row ${i + 2}: product "${name}" not found`); continue; }
+      const whName = pick(o, "Warehouse", "WarehouseName", "Location");
+      const wh = whName ? S.one(`SELECT id FROM warehouses WHERE lower(name)=lower(?)`, whName.trim())?.id : defWh;
+      if (!wh) { skipped++; if (errors.length < 20) errors.push(`Row ${i + 2}: warehouse "${whName}" not found`); continue; }
+      const key = `${p.id}:${wh}`;
+      if (seen.has(key) && mode === "set") { skipped++; if (errors.length < 20) errors.push(`Row ${i + 2}: "${name}" is in the file twice for the same warehouse — the first count was used`); continue; }
+      seen.add(key);
+      const qty = n(raw);
+      const have = S.one(`SELECT qty FROM stock WHERE product_id=? AND warehouse_id=?`, p.id, wh)?.qty || 0;
+      const delta = mode === "set" ? qty - have : qty;
+      if (!delta) { same++; continue; }
+      const cost = nn(pick(o, "UnitCost", "Cost", "AvgCost"));
+      move(S, { productId: p.id, warehouseId: wh, qty: delta, unitCost: delta > 0 ? cost : null, type: "adjust", ref: mode === "set" ? "Stock count" : "Stock upload", note: note || (mode === "set" ? "Bulk stock count" : "Bulk stock added"), user });
+      changed++; units += delta; value += delta * (cost ?? (p.avg_cost || 0));
+    }
+  });
+  S.audit(user, "stock.import", { mode, changed, units });
+  return { rows: rows.length, changed, same, skipped, units, value: round2(value), errors };
+}
+
 // ---------- purchase orders ----------
 export function recalcPo(S: Store, id: number) {
   const items = S.all(`SELECT qty, price, discount, extra_cost, received FROM po_items WHERE po_id=?`, id);

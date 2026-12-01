@@ -428,7 +428,7 @@ export class Store extends DurableObject {
     if (me.role === "warehouse") {
       const okRead = /^\/api\/(products|inventory|inv-errors|ship\/|labels\/|inv\/|purch\/|send\/|overview)/.test(path);
       const okWrite = /^\/api\/ship\/(plans(\/\d+(\/items)?)?|parse|import|sync|fba\/[A-Z0-9]+)$/.test(path) || /^\/api\/ship\/plans\/\d+\/step$/.test(path)
-        || /^\/api\/inv\/(adjust|transfer)$/.test(path) || /^\/api\/purch\/pos\/\d+\/(receive|attach)$/.test(path) || /^\/api\/ship\/deduct(\/preview|\/undo)?$/.test(path)
+        || /^\/api\/inv\/(adjust|transfer|stock-import)$/.test(path) || /^\/api\/purch\/pos\/\d+\/(receive|attach)$/.test(path) || /^\/api\/ship\/deduct(\/preview|\/undo)?$/.test(path)
         || /^\/api\/send\/(items\/(\d+|bulk)|lists(\/\d+(\/(add|plan|duplicate))?)?|pack(\/import)?)$/.test(path);
       if (!write && !okRead) throw new HttpError(403, "Warehouse accounts can use Inventory and Shipping only.");
       if (write && !okWrite) throw new HttpError(403, "Warehouse accounts can't change this.");

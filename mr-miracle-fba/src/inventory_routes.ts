@@ -1,7 +1,7 @@
 // HTTP routes for Inventory (/api/inv/*) and Purchasing (/api/purch/*), plus shipment deduction (/api/ship/deduct*).
 import type { Store } from "./store";
 import {
-  InvError, PO_STATUSES, deduct, poBySkuCreate, poBySkuPreview, deductionPreview, ensureWarehouses, getPo, importCsv, move, posFromForecast, productStats,
+  InvError, PO_STATUSES, deduct, importStock, poBySkuCreate, poBySkuPreview, deductionPreview, ensureWarehouses, getPo, importCsv, move, posFromForecast, productStats,
   receivePo, recalcPo, savePo, skuCosts, undoDeduct,
 } from "./inventory";
 import { randomToken } from "./util";
@@ -146,6 +146,16 @@ export async function invRoutes(S: Store, request: Request, path: string, method
     if (b.id) S.run(`UPDATE warehouses SET name=?, address=?, is_default=?, is_deduct=?, active=? WHERE id=?`, b.name.trim(), b.address || "", b.isDefault ? 1 : 0, b.isDeduct ? 1 : 0, b.active === false ? 0 : 1, b.id);
     else S.run(`INSERT INTO warehouses (name, address, is_default, is_deduct, active) VALUES (?,?,?,?,1)`, b.name.trim(), b.address || "", b.isDefault ? 1 : 0, b.isDeduct ? 1 : 0);
     return { ok: true };
+  }
+  if (path === "/api/inv/stock-import" && method === "POST") {
+    const b = await body();
+    return importStock(S, b.csv || "", b.mode === "add" ? "add" : "set", who, String(b.note || "").slice(0, 200));
+  }
+  if (path === "/api/inv/stock" && method === "GET") {
+    // count sheet: every active product × warehouse with its current stock
+    return S.all(`SELECT p.name product, p.title, w.name warehouse, COALESCE(s.qty,0) qty, p.avg_cost FROM inv_products p CROSS JOIN warehouses w
+                  LEFT JOIN stock s ON s.product_id=p.id AND s.warehouse_id=w.id WHERE p.active=1 AND w.active=1 ${q.get("warehouse") ? "AND w.id=?" : ""} ORDER BY w.id, p.name`,
+      ...(q.get("warehouse") ? [Number(q.get("warehouse"))] : []));
   }
   if (path === "/api/inv/adjust" && method === "POST") {
     const b = await body();
