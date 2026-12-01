@@ -3229,7 +3229,7 @@ async function sendListPage(el, id) {
           ${d.openLists.length ? `<select id="mv"><option value="">Copy to list…</option>${d.openLists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("")}</select>` : ""}
           <button class="primary" id="mkplan">Create FBA shipment →</button>` : ""}<button id="selclear">Clear</button></div></div></div>
       <div class="card flush"><div class="tbl-wrap tall"><table class="t send-t"><thead><tr>
-        <th><input type="checkbox" id="all"></th><th class="n">Pallet</th><th>ASIN</th><th>SKU</th><th class="n">Qty</th><th class="n" title="Cases needed to pack the goods">Cases</th><th>Description</th><th>Style</th><th>Status</th><th>Notes / FBA ID</th><th class="n" title="Order of importance">Imp.</th><th class="n" title="Units sold, last 30 days">30 days</th><th>Products · stock</th><th></th></tr></thead><tbody>
+        <th><input type="checkbox" id="all"></th><th class="n">Pallet</th><th>ASIN</th><th>SKU</th><th class="n">Qty</th><th class="n" title="Cases needed to pack the goods">Cases</th><th>Style</th><th>Status</th><th>Notes / FBA ID</th><th class="n" title="Order of importance">Imp.</th><th class="n" title="Units sold, last 30 days">30 days</th><th>Products · stock</th><th></th></tr></thead><tbody>
       ${rows.map((i) => {
         const [sbg, sfg] = SEND_COLORS[i.status] || ["#eee", "#333"];
         const [ybg, yfg] = STYLE_COLORS[i.style] || ["transparent", "inherit"];
@@ -3237,10 +3237,9 @@ async function sendListPage(el, id) {
           <td><input type="checkbox" data-s="${i.id}" ${sel.has(i.id) ? "checked" : ""}></td>
           <td class="n">${i.pallets === null ? `<span class="faint" title="No units-per-pallet for this ASIN">—</span>` : fmtP(i.pallets)}</td>
           <td class="small mono">${i.asin ? `<a href="https://www.amazon.com/dp/${esc(i.asin)}" target="_blank" rel="noopener">${esc(i.asin)}</a>` : ""}</td>
-          <td class="small"><b>${esc(i.sku)}</b>${i.fnsku ? `<div class="faint mono">${esc(i.fnsku)}</div>` : ""}</td>
+          <td class="small" title="${esc(i.title)}"><b>${esc(i.sku)}</b>${i.fnsku ? `<div class="faint mono">${esc(i.fnsku)}</div>` : ""}</td>
           <td class="n">${canShip() && open && !i.plan_id ? `<input class="w-num" type="number" min="1" data-q="${i.id}" value="${i.qty}">` : `<b>${fmtN(i.qty)}</b>`}</td>
           <td class="n">${i.cases === null ? `<span class="faint" title="No units-per-case for this ASIN">—</span>` : fmtN(i.cases, i.cases % 1 ? 1 : 0)}</td>
-          <td class="small" style="max-width:300px"><div class="row" style="gap:8px">${thumb(i.image, 30)}<span>${esc(i.title)}</span></div></td>
           <td>${canShip() && open ? `<select class="ssel" data-y="${i.id}" style="background:${ybg};color:${yfg}"><option value="">—</option>${d.styles.map((s) => `<option ${s === i.style ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>` : i.style ? `<span class="spill" style="background:${ybg};color:${yfg}">${esc(i.style)}</span>` : ""}</td>
           <td>${canShip() && open ? `<select class="ssel" data-st="${i.id}" style="background:${sbg};color:${sfg}">${d.statuses.map((s) => `<option ${s === i.status ? "selected" : ""}>${esc(s)}</option>`).join("")}${i.status_manual ? `<option value="auto">↺ Automatic</option>` : ""}</select>` : sPill(i.status)}
             ${!i.status_manual && d.settings.autoActive ? `<div class="tiny faint">auto</div>` : ""}</td>
@@ -3250,7 +3249,7 @@ async function sendListPage(el, id) {
           <td class="n">${fmtN(i.l30)}${i.daysLeft !== null ? `<div class="tiny ${i.daysLeft < 14 ? "bad" : "faint"}">${fmtN(i.daysLeft)}d left</div>` : ""}</td>
           <td class="small">${i.parts.length ? i.parts.map((p) => `<div title="${esc(p.name)}: needs ${fmtN(p.need)} (${fmtN(p.per)} per unit)"><b>${esc(p.name)}</b> <span class="${p.onHand >= p.need ? "good" : "bad"}">${fmtN(p.need)} / ${fmtN(p.onHand)}</span>${p.onPo ? ' <span class="badge info" title="On an open PO">PO</span>' : ""}</div>`).join("") : `<a class="badge warn" href="#/inv-skus">not mapped</a>`}</td>
           <td>${canShip() && open && !i.plan_id ? `<button class="sm danger" data-del="${i.id}" title="Remove line">×</button>` : ""}</td></tr>`;
-      }).join("") || `<tr><td colspan="14" class="empty">No lines${filt ? ` with status ${esc(filt)}` : ""}.</td></tr>`}</tbody></table></div></div>
+      }).join("") || `<tr><td colspan="13" class="empty">No lines${filt ? ` with status ${esc(filt)}` : ""}.</td></tr>`}</tbody></table></div></div>
       <p class="small muted">Products column: units needed / units in the warehouse. Pallet and cases come from <a href="#/send-pack">Pack settings</a> (units per pallet and per case for each ASIN).</p>`;
     // events
     $$("[data-f]").forEach((b) => b.onclick = () => { filt = b.dataset.f; draw(); });
