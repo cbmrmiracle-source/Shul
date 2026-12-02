@@ -334,3 +334,6 @@ a.kpi-link:hover { border-color: var(--brand-2); transform: translateY(-1px); }
 .grp-h span { text-align: left; }
 .app.mini .grp-b { display: none !important; }
 .app.mini .grp:has(a.active) > .grp-h { background: rgba(255,255,255,.16); }
+
+.mark-img { width: 38px; height: 38px; flex: none; object-fit: contain; filter: drop-shadow(0 1px 2px rgba(0,0,0,.3)); }
+.app.mini .mark-img { width: 34px; height: 34px; }

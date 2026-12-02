@@ -14,6 +14,7 @@ import { sendRoutes } from "./sendlists";
 import { applyFifoAvgCost, financeRoutes, financeTick, invalidateFifo } from "./finance";
 import { nySyncRun, startNySync } from "./nineyard_sync";
 import { adsRoutes, adsTick } from "./ads";
+import { maybeSendRecordEmail, recordRoutes } from "./records";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
 import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
@@ -24,7 +25,7 @@ export const SECTIONS = ["sales", "pricing", "monitoring", "fba", "inventory", "
 const SECTION_OF: [RegExp, string][] = [
   [/^\/api\/(dashboard|sales|grid|compare|price-analysis|pnl|expenses|fifo|ads|fin)(\/|$)/, "sales"],
   [/^\/api\/(repricer|pricing|prices|price-queue|offers)(\/|$)/, "pricing"],
-  [/^\/api\/(fees|sellers)(\/|$)/, "monitoring"],
+  [/^\/api\/(fees|sellers|records)(\/|$)/, "monitoring"],
   [/^\/api\/(inventory|inv-errors|ship|labels|send)(\/|$)/, "fba"],
   [/^\/api\/inv\//, "inventory"],
   [/^\/api\/purch\//, "purchasing"],
@@ -264,6 +265,7 @@ export class Store extends DurableObject {
     await processImageJobs(this);
     await this.maybeSendSellerAlerts();
     await maybeSendFeeEmail(this);
+    await maybeSendRecordEmail(this);
     if (this.due("cleanup", 24 * HOUR)) this.cleanup();
 
     return !!(this.offerQueue.size || this.one(`SELECT 1 x FROM price_queue WHERE status='pending' LIMIT 1`)
@@ -976,6 +978,8 @@ export class Store extends DurableObject {
     if (inv !== undefined) return inv;
     const snd = await sendRoutes(this, request, path, method, q, body, who, me.role);
     if (snd !== undefined) return snd;
+    const rec = await recordRoutes(this, path, method, q, body, who);
+    if (rec !== undefined) return rec;
     const adr = await adsRoutes(this, request, url, path, method, body, who, me.role);
     if (adr !== undefined) return adr;
     const fin = await financeRoutes(this, request, path, method, q, body, who, me.role);

@@ -1,4 +1,5 @@
 // Competitive offers: one shared queue feeds both the repricer and the seller-count monitor.
+import { recordPriceChange } from "./records";
 import type { Store } from "./store";
 import { round2 } from "./util";
 import { RateLimited } from "./amazon";
@@ -229,6 +230,7 @@ export async function processPriceQueue(S: Store) {
       S.run(`UPDATE products SET price=?, product_type=? WHERE sku=?`, it.price, productType, it.sku);
       S.run(`INSERT INTO price_history (sku, ts, old_price, new_price, source, user) VALUES (?,?,?,?,?,?)`,
         it.sku, Date.now(), oldPrice, it.price, it.source, it.user);
+      try { recordPriceChange(S, it.sku, oldPrice, it.price, it.source, it.user); } catch { /* record is best effort */ }
       S.run(`UPDATE reprice_log SET status='applied' WHERE sku=? AND status='queued'`, it.sku);
     } catch (e: any) {
       if (e instanceof RateLimited) return;

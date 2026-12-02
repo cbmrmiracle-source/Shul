@@ -1,4 +1,5 @@
 // Product image updates via the Listings Items API.
+import { recordImageChange } from "./records";
 import type { Store } from "./store";
 import { randomToken } from "./util";
 
@@ -57,6 +58,7 @@ export async function processImageJobs(S: Store) {
       ok ? "Accepted by Amazon — images usually appear on the listing within 15 minutes to a few hours."
         : (issues.map((x: any) => `${x.severity}: ${x.message}`).join("\n") || JSON.stringify(r.body).slice(0, 500)),
       r.body?.submissionId || null, Date.now(), job.id);
+    if (ok) try { recordImageChange(S, job.sku, job.asin, slots, job.user); } catch { /* best effort */ }
   } catch (e: any) {
     S.run(`UPDATE image_jobs SET status='error', result=?, done_at=? WHERE id=?`, String(e.message).slice(0, 500), Date.now(), job.id);
   }

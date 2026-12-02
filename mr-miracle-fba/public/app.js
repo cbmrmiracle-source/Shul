@@ -249,7 +249,7 @@ const NAV_GROUPS = [
   { key: "overview", label: "Overview", icon: "dash", items: [["overview", "Business overview", "dash"]] },
   { key: "sales", label: "Sales", icon: "sales", items: [["dashboard", "Sales dashboard", "sales"], ["pnl", "Profit & loss", "money"], ["sales", "Sales analysis", "sales"], ["price", "Price vs sales", "price"], ["grid", "Daily grid", "grid"], ["compare", "Compare periods", "compare"], ["expenses", "Expenses", "doc"], ["fifo", "FIFO costs", "chart"]] },
   { key: "pricing", label: "Pricing", icon: "tag", items: [["repricer", "Repricer", "repricer"], ["pricing", "Mr Miracle pricing", "tag"]] },
-  { key: "monitoring", label: "Monitoring", icon: "fees", items: [["fees", "FBA fee changes", "fees"], ["sellers", "Seller count", "sellers"]] },
+  { key: "monitoring", label: "Monitoring", icon: "fees", items: [["records", "Record", "list"], ["fees", "FBA fee changes", "fees"], ["sellers", "Seller count", "sellers"]] },
   { key: "fba", label: "FBA", icon: "truck", items: [["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["send-pack", "Pack settings", "box"], ["shipping", "Shipping", "truck"]] },
   { key: "inventory", label: "Inventory", icon: "box", items: [["inv-products", "Products", "box"], ["inv-skus", "SKUs & mappings", "link"], ["inv-vendors", "Vendors", "users"], ["inv-vendor-items", "Vendor items", "tag"], ["inv-moves", "Stock movements", "swap"], ["inv-warehouses", "Warehouses", "home"], ["inv-import", "Uploads", "upload"]] },
   { key: "purchasing", label: "Purchasing", icon: "doc", items: [["purch-forecast", "Forecasting", "chart"], ["purch-pos", "Purchase orders", "doc"]] },
@@ -302,7 +302,7 @@ function setMini(on) {
 function shell() {
   $("#root").innerHTML = `<div class="app ${miniSide() ? "mini" : ""}" id="app">
     <aside class="side" id="side">
-      <div class="logo"><div class="mark">MM</div><div class="logo-t"><div class="t1">Mr Miracle</div><div class="t2">FBA System</div></div>
+      <div class="logo"><img class="mark-img" src="/logo-mark.svg" alt="Mr Miracle"><div class="logo-t"><div class="t1">Mr Miracle</div><div class="t2">FBA System</div></div>
         <button class="side-tog" id="side-tog" title="${miniSide() ? "Open the menu" : "Collapse the menu"}">${miniSide() ? "»" : "«"}</button></div>
       <nav class="nav" id="nav"></nav>
       <div class="who"><div><b>${esc(state.me.name || state.me.email)}</b></div><div style="opacity:.7">${esc(state.me.email)} · ${state.me.role}</div>
@@ -360,7 +360,7 @@ async function renderLogin() {
   const st = await GET("/setup-status").catch(() => ({}));
   const setup = st.needsSetup;
   $("#root").innerHTML = `<div class="login-wrap"><div class="login">
-    <div class="logo"><div class="mark">MM</div><div><div class="t1">Mr Miracle</div><div class="t2">FBA System</div></div></div>
+    <div class="logo"><img class="mark-img" src="/logo-mark.svg" alt="Mr Miracle"><div><div class="t1">Mr Miracle</div><div class="t2">FBA System</div></div></div>
     <form id="lf">
       ${setup ? `<div class="banner info"><div class="txt">First-time setup: create the admin account. You need the setup code you were given.</div></div>
         <input name="code" placeholder="Setup code" required autocomplete="off">
@@ -2326,7 +2326,7 @@ PAGES["inv-products"] = async (el, params) => {
     if (f === "stock") rows = rows.filter((p) => p.onHand);
     if (f === "nomap") rows = rows.filter((p) => !p.skus.length);
     if (f === "novendor") rows = rows.filter((p) => !p.vendor);
-    if (term) rows = rows.filter((p) => (p.name + " " + (p.title || "") + " " + (p.upc || "") + " " + p.skus.join(" ")).toLowerCase().includes(term));
+    if (term) rows = rows.filter((p) => (p.name + " " + (p.title || "") + " " + (p.upc || "") + " " + p.skus.join(" ") + " " + (p.asins || []).join(" ")).toLowerCase().includes(term));
     const act = P.filter((p) => p.active);
     el.innerHTML = header("Products", "Physical items you stock — every SKU is mapped to these", (canShip() ? `<button id="stk">Upload stock</button>` : "") + (canEdit() ? `<button id="up">Upload CSV</button><button id="dl">Download CSV</button><button class="primary" id="new">New product</button>` : `<button id="dl">Download CSV</button>`)) + `
       <div class="grid g4" style="margin-bottom:16px">${kpi("Products", fmtN(act.length), `${fmtN(act.filter((p) => !p.skus.length).length)} not mapped to any SKU`)}
@@ -2334,7 +2334,7 @@ PAGES["inv-products"] = async (el, params) => {
         ${kpi("Inbound on POs", fmtN(act.reduce((a, p) => a + p.inbound, 0)), fmtC(act.reduce((a, p) => a + p.inbound * (p.avg_cost || 0), 0)))}
         ${kpi("At FBA (via SKUs)", fmtN(act.reduce((a, p) => a + p.fba, 0)), fmtC(act.reduce((a, p) => a + p.fba * (p.avg_cost || 0), 0)))}</div>
       <div class="card"><div class="row between"><div class="seg" id="seg">${[["active", "Active"], ["stock", "In stock"], ["nomap", "No SKU mapped"], ["novendor", "No vendor"], ["inactive", "Inactive"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
-        <input id="q" placeholder="Search name, title, UPC, SKU" style="width:260px" value="${esc(term)}"></div></div>
+        <input id="q" placeholder="Search name, title, UPC, SKU or ASIN" style="width:280px" value="${esc(term)}"></div></div>
       <div class="card flush" id="t"></div>`;
     table($("#t"), [
       { k: "name", l: "Product", f: (p) => `<a href="#/inv-products?id=${p.id}">${prodCell({ sku: p.name, title: p.title, image: p.image })}</a>`, cls: "prod", sort: (p) => p.name.toLowerCase() },
@@ -2767,7 +2767,7 @@ async function poPage(el, id) {
     const lines = po.items;
     const left = lines.reduce((a, i) => a + Math.max(0, i.qty - (i.received || 0)), 0);
     el.innerHTML = header(`PO ${po.id} · ${esc(po.vendor_name || "")}`, `<span class="badge ${PO_BADGE[po.status] || ""}">${esc(po.status)}</span> · created ${po.created_at ? new Date(po.created_at).toLocaleDateString("en-US") : ""} by ${esc(po.submitted_by || "")}${po.imported ? ' · <span class="faint">imported from 9Yard</span>' : ""}`,
-      `<a class="btn" href="#/purch-pos">← Purchase orders</a><button id="print">Print / PDF</button><button id="csv">Export CSV</button>${canShip() && left > 0 && !["Closed", "Deleted", "Draft"].includes(po.status) && lines.length ? `<button class="primary" id="rall">Receive all (${fmtN(left)})</button>` : ""}`) + `
+      `<a class="btn" href="#/purch-pos">← Purchase orders</a><button id="print">Print / PDF</button><button id="csv">Export CSV</button>${canShip() && left > 0 && !["Closed", "Deleted", "Draft"].includes(po.status) && lines.length ? `<button class="primary" id="rall">Receive… (${fmtN(left)} to come)</button>` : ""}`) + `
       ${po.imported && !lines.length ? `<div class="banner info"><div class="txt">This PO came from 9Yard's PO list, which has totals but no line items. Add the lines below (or upload 9Yard's PO items export on the Purchase orders page) before receiving.</div></div>` : ""}
       <div class="card"><div class="form-grid">
         <label class="f">Status<select id="h-status" ${canEdit() ? "" : "disabled"}>${["Draft", "Working", "Inbound", "Receiving", "Closed", "Deleted"].map((s) => `<option ${s === po.status ? "selected" : ""}>${s}</option>`).join("")}</select></label>
@@ -2790,7 +2790,7 @@ async function poPage(el, id) {
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="case_qty" type="number" value="${i.case_qty ?? ""}">` : fmtN(i.case_qty)}</td>
           <td class="n">${i.case_qty ? fmtN(i.qty / i.case_qty, 1) : "—"}</td>
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="price" type="number" step="0.0001" value="${i.price}">` : fmtC(i.price)}</td>
-          <td class="n">${i.case_qty > 0 ? `<b>${fmtC(i.case_qty * i.price)}</b>` : "—"}</td>
+          <td class="n">${i.case_qty > 0 ? (editable() ? `<input class="w-num" data-cc="${k}" type="number" step="0.01" value="${Math.round(i.case_qty * i.price * 10000) / 10000}" title="Cost per case — changes the unit price">` : `<b>${fmtC(i.case_qty * i.price)}</b>`) : "—"}</td>
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="discount" type="number" step="0.01" value="${i.discount || 0}">` : fmtC(i.discount)}</td>
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="extra_cost" type="number" step="0.01" value="${i.extra_cost || 0}">` : fmtC(i.extra_cost)}</td>
           <td class="n"><b>${fmtC(i.qty * i.price - (i.discount || 0) + (i.extra_cost || 0))}</b></td>
@@ -2818,18 +2818,51 @@ async function poPage(el, id) {
     });
     const save = async (extra = {}) => { try { po = { ...po, ...(await api("PUT", `/purch/pos/${id}`, { ...collect(), ...extra })) }; toast("Saved"); draw(); } catch (e) { toast(e.message, true); } };
     if ($("#hsave")) $("#hsave").onclick = () => save();
+    $$("[data-cc]").forEach((inp) => inp.onchange = () => {
+      const it = po.items[Number(inp.dataset.cc)];
+      if (!(it.case_qty > 0) || inp.value === "") return;
+      it.price = Math.round(Number(inp.value) / it.case_qty * 1000000) / 1000000;
+      const y = window.scrollY; draw(); window.scrollTo(0, y); toast("Unit price updated from the case cost — press Save to keep it");
+    });
     $$("[data-l]").forEach((inp) => inp.onchange = () => { const it = po.items[Number(inp.dataset.l)]; it[inp.dataset.k] = inp.value === "" ? null : Number(inp.value); const y = window.scrollY; draw(); window.scrollTo(0, y); toast("Changed — press Save to keep it"); });
     $$("[data-del]").forEach((b) => b.onclick = () => { po.items.splice(Number(b.dataset.del), 1); save(); });
     if ($("#addl")) $("#addl").onclick = () => {
-      const m = modal(`<h2>Add item</h2><label class="f">Vendor item<select id="al">${po.vendorItems.map((v) => `<option value="${v.id}">${esc(v.product)} — ${esc(v.vendor_item_name || "")} · ${fmtC(v.price)}${v.case_qty ? ` · case ${v.case_qty}` : ""}</option>`).join("")}</select></label>
-        ${po.vendorItems.length ? "" : `<p class="small bad">This vendor has no vendor items yet — add them under Inventory → Vendor items.</p>`}
-        <div class="form-grid" style="margin-top:10px"><label class="f">Quantity (units)<input id="aq" type="number" min="1"></label><label class="f">or cases<input id="ac" type="number" min="1"></label></div>
-        <div class="foot"><button data-close>Cancel</button><button class="primary" id="aok">Add</button></div>`);
-      $("#ac", m.el).oninput = () => { const v = po.vendorItems.find((x) => x.id === Number($("#al", m.el).value)); if (v?.case_qty) $("#aq", m.el).value = Number($("#ac", m.el).value) * v.case_qty; };
+      const m = modal(`<h2>Add item</h2>
+        <div class="row" style="gap:8px"><input id="as" placeholder="Search product, vendor item or code" style="flex:1" autocomplete="off"><button id="anew">+ New vendor item</button></div>
+        <label class="f" style="margin-top:8px">Vendor item <span class="faint small" id="acount"></span><select id="al" size="8" style="width:100%"></select></label>
+        <div class="form-grid" style="margin-top:10px"><label class="f">Quantity (units)<input id="aq" type="number" min="1"></label><label class="f">or cases<input id="ac" type="number" min="1"></label>
+          <label class="f">Unit price ($)<input id="ap" type="number" step="0.0001"></label><label class="f">Cost per case ($)<input id="apc" type="number" step="0.01"></label></div>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="aok">Add</button></div>`, true);
+      const opts = (term) => {
+        const t = term.toLowerCase().trim();
+        const list = po.vendorItems.filter((v) => !t || `${v.product} ${v.vendor_item_name || ""}`.toLowerCase().includes(t));
+        $("#al", m.el).innerHTML = list.map((v) => `<option value="${v.id}">${esc(v.product)} — ${esc(v.vendor_item_name || "")} · ${fmtC(v.price)}${v.case_qty ? ` · case ${v.case_qty}` : ""}</option>`).join("")
+          || `<option disabled>${po.vendorItems.length ? "Nothing matches — try another word, or add a new vendor item" : "This vendor has no items yet — click + New vendor item"}</option>`;
+        $("#acount", m.el).textContent = `${list.length} of ${po.vendorItems.length}`;
+        if (list.length) { $("#al", m.el).value = String(list[0].id); pickItem(); }
+      };
+      const cur = () => po.vendorItems.find((x) => x.id === Number($("#al", m.el).value));
+      const pickItem = () => { const v = cur(); if (!v) return; $("#ap", m.el).value = v.price ?? ""; $("#apc", m.el).value = v.case_qty ? Math.round(v.case_qty * v.price * 100) / 100 : ""; $("#apc", m.el).disabled = !v.case_qty; };
+      $("#as", m.el).oninput = () => opts($("#as", m.el).value);
+      $("#al", m.el).onchange = pickItem;
+      $("#ac", m.el).oninput = () => { const v = cur(); if (v?.case_qty) $("#aq", m.el).value = Number($("#ac", m.el).value) * v.case_qty; };
+      $("#apc", m.el).oninput = () => { const v = cur(); if (v?.case_qty && $("#apc", m.el).value !== "") $("#ap", m.el).value = Math.round(Number($("#apc", m.el).value) / v.case_qty * 1000000) / 1000000; };
+      $("#ap", m.el).oninput = () => { const v = cur(); if (v?.case_qty && $("#ap", m.el).value !== "") $("#apc", m.el).value = Math.round(Number($("#ap", m.el).value) * v.case_qty * 100) / 100; };
+      $("#anew", m.el).onclick = () => editVendorItem({ vendor_id: po.vendor_id }, async () => {
+        const before = new Set(po.vendorItems.map((x) => x.id));
+        const fresh = await GET(`/purch/pos/${id}`);
+        po.vendorItems = fresh.vendorItems;
+        const added = po.vendorItems.filter((x) => !before.has(x.id)).sort((a, b) => b.id - a.id)[0];
+        $("#as", m.el).value = ""; opts("");
+        if (added) { $("#al", m.el).value = String(added.id); pickItem(); toast(`Added ${added.product} for this vendor — enter the quantity`); }
+        else toast("Saved — but it isn't for this PO's vendor, so it can't be added here.", true);
+      });
+      opts("");
+      setTimeout(() => $("#as", m.el).focus(), 50);
       $("#aok", m.el).onclick = () => {
-        const v = po.vendorItems.find((x) => x.id === Number($("#al", m.el).value)); const q = Number($("#aq", m.el).value);
-        if (!v || !(q > 0)) return toast("Pick an item and quantity.", true);
-        po.items.push({ product_id: v.product_id, vendor_item_id: v.id, name: v.vendor_item_name, qty: q, case_qty: v.case_qty, price: v.price, discount: 0, extra_cost: 0, received: 0 });
+        const v = cur(); const q = Number($("#aq", m.el).value), price = $("#ap", m.el).value === "" ? v?.price : Number($("#ap", m.el).value);
+        if (!v || !(q > 0)) return toast("Pick an item and a quantity.", true);
+        po.items.push({ product_id: v.product_id, vendor_item_id: v.id, name: v.vendor_item_name, qty: q, case_qty: v.case_qty, price, discount: 0, extra_cost: 0, received: 0 });
         m.close(); save();
       };
     };
@@ -2837,7 +2870,36 @@ async function poPage(el, id) {
       try { po = { ...po, ...(await api("POST", `/purch/pos/${id}/receive`, { warehouseId: Number($("#h-wh").value), ...body })) }; toast("Received into stock"); draw(); }
       catch (e) { toast(e.message, true); }
     };
-    if ($("#rall")) $("#rall").onclick = async () => { if (await confirmBox("Receive everything?", `<p>${fmtN(left)} units go into <b>${esc($("#h-wh").selectedOptions[0].textContent)}</b> at landed cost (price + share of shipping/other − discount). The PO closes when fully received.</p>`, "Receive all")) receive({ all: true }); };
+    if ($("#rall")) $("#rall").onclick = () => {
+      const open = po.items.filter((i) => i.qty - (i.received || 0) > 0);
+      const m = modal(`<h2>Receive into ${esc($("#h-wh").selectedOptions[0].textContent)}</h2>
+        <p class="small muted">Each line starts at everything still to come. Change any amount (or set 0 to skip a line), or untick a line. Units go in at landed cost (price + share of shipping/other − discount); the PO closes when every line is fully received.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px"><button class="sm" id="rv-all">All lines in full</button><button class="sm" id="rv-none">Clear all</button></div>
+        <div class="tbl-wrap" style="max-height:55vh"><table class="t"><thead><tr><th></th><th>Item</th><th class="n">Ordered</th><th class="n">Received</th><th class="n">Still to come</th><th class="n">Receive now</th><th class="n">Cases</th></tr></thead><tbody>
+        ${open.map((i) => { const leftQ = i.qty - (i.received || 0); return `<tr><td><input type="checkbox" data-rvc="${i.id}" checked></td>
+          <td><b>${esc(i.product || "")}</b><div class="small faint">${esc(i.vendor_item_name || i.name || "")}</div></td>
+          <td class="n">${fmtN(i.qty)}</td><td class="n">${fmtN(i.received || 0)}</td><td class="n">${fmtN(leftQ)}</td>
+          <td class="n"><input class="w-num" type="number" min="0" data-rvq="${i.id}" data-left="${leftQ}" value="${leftQ}"></td>
+          <td class="n small faint" data-rvcs="${i.id}">${i.case_qty ? fmtN(leftQ / i.case_qty, leftQ % i.case_qty ? 1 : 0) : ""}</td></tr>`; }).join("")}</tbody></table></div>
+        <p class="small" id="rv-sum"></p>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="rv-ok">Receive</button></div>`, true);
+      const sum = () => {
+        let u = 0, n = 0;
+        for (const i of open) { const c = $(`[data-rvc="${i.id}"]`, m.el), q = Number($(`[data-rvq="${i.id}"]`, m.el).value) || 0; if (c.checked && q > 0) { u += q; n++; } const cs = $(`[data-rvcs="${i.id}"]`, m.el); if (i.case_qty) cs.textContent = fmtN(q / i.case_qty, q % i.case_qty ? 1 : 0); }
+        $("#rv-sum", m.el).innerHTML = `Receiving <b>${fmtN(u)}</b> units on <b>${n}</b> line${n === 1 ? "" : "s"}`;
+        $("#rv-ok", m.el).disabled = !u;
+      };
+      $$("[data-rvq], [data-rvc]", m.el).forEach((x) => x.oninput = x.onchange = sum);
+      $("#rv-all", m.el).onclick = () => { $$("[data-rvq]", m.el).forEach((x) => x.value = x.dataset.left); $$("[data-rvc]", m.el).forEach((x) => x.checked = true); sum(); };
+      $("#rv-none", m.el).onclick = () => { $$("[data-rvq]", m.el).forEach((x) => x.value = 0); sum(); };
+      sum();
+      $("#rv-ok", m.el).onclick = () => {
+        const lines = open.map((i) => ({ itemId: i.id, qty: $(`[data-rvc="${i.id}"]`, m.el).checked ? Number($(`[data-rvq="${i.id}"]`, m.el).value) || 0 : 0 })).filter((x) => x.qty > 0);
+        if (!lines.length) return toast("Nothing to receive.", true);
+        const over = lines.filter((l) => { const it = open.find((i) => i.id === l.itemId); return l.qty > it.qty - (it.received || 0); });
+        m.close(); receive({ lines, allowOver: over.length > 0 });
+      };
+    };
     if ($("#rsel")) $("#rsel").onclick = () => {
       const l = $$("[data-rcv]").map((i) => ({ itemId: Number(i.dataset.rcv), qty: Number(i.value) })).filter((x) => x.qty > 0);
       if (!l.length) return toast("Enter quantities in “Receive now”.", true);
@@ -3779,6 +3841,107 @@ function pasteToSendList(listId, done) {
     } catch (e) { toast(e.message, true); }
   };
 }
+
+// ---------------- Monitoring → Record ----------------
+PAGES.records = async (el, params) => {
+  let f = { asin: params.get("asin") || "", reminder: params.get("r") || (params.get("asin") ? "" : "due"), change: "", q: "", on: "" };
+  let d = null;
+  const sel = new Set();
+  const load = async () => { d = await GET("/records" + qs({ asin: f.asin, reminder: f.reminder, change: f.change, q: f.q, on: f.on })); draw(); };
+  const remCls = (r) => !r.reminder || r.done ? "" : r.reminder < d.today ? "bad" : r.reminder === d.today ? "warn" : "";
+  const draw = () => {
+    const C = d.counts;
+    el.innerHTML = header("Record", "Every change made to an ASIN, with a reminder to follow up — manual price changes and image updates made here are added automatically",
+      `<button id="set">Email &amp; settings</button><button id="dl">Download</button>${canEdit() ? `<button id="up">Upload</button><button class="primary" id="new">Add a change</button>` : ""}`) + `
+      <div class="grid g4" style="margin-bottom:14px">
+        <a class="kpi kpi-link" href="javascript:void 0" data-rf="due"><div class="l">Reminders due</div><div class="v ${C.due ? "bad" : ""}">${fmtN(C.due)}</div><div class="s">today and earlier, not done</div></a>
+        <a class="kpi kpi-link" href="javascript:void 0" data-rf="today"><div class="l">Due today</div><div class="v">${fmtN(C.today)}</div><div class="s">${dayFmt(d.today)}</div></a>
+        <a class="kpi kpi-link" href="javascript:void 0" data-rf="upcoming"><div class="l">Upcoming</div><div class="v">${fmtN(C.upcoming)}</div><div class="s">reminders still ahead</div></a>
+        <a class="kpi kpi-link" href="javascript:void 0" data-rf=""><div class="l">All changes</div><div class="v">${fmtN(C.all)}</div><div class="s">the full history</div></a></div>
+      <div class="card"><div class="filters">
+        <label class="f">ASIN<input id="fa" placeholder="Type an ASIN to see its history" value="${esc(f.asin)}" style="width:220px"></label>
+        <label class="f">Reminders<select id="fr">${[["", "All"], ["due", "Due (today & overdue)"], ["today", "Due today"], ["upcoming", "Upcoming"], ["on", "On a date…"]].map(([k, l]) => `<option value="${k}" ${k === f.reminder ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="f ${f.reminder === "on" ? "" : "hidden"}" id="fon-w">Reminder date<input type="date" id="fon" value="${esc(f.on)}"></label>
+        <label class="f">Change<select id="fc"><option value="">All</option>${d.types.map((t) => `<option ${t === f.change ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+        <label class="f" style="flex:1;min-width:180px">Search notes<input id="fq" value="${esc(f.q)}" placeholder="e.g. case, sale, 17.99"></label>
+        ${f.asin || f.reminder || f.change || f.q ? `<button id="fx">Clear</button>` : ""}</div></div>
+      ${f.asin && d.rows.length ? `<div class="card"><div class="row" style="gap:12px">${thumb(d.rows.find((r) => r.image)?.image, 44)}<div><b class="mono">${esc(f.asin)}</b> · ${fmtN(d.rows.length)} change${d.rows.length === 1 ? "" : "s"} since ${dayFmt(d.rows[d.rows.length - 1].day)}<div class="small muted">${esc(d.rows[0].title || "")}</div></div></div></div>` : ""}
+      <div class="card hidden" id="selbar" style="position:sticky;top:8px;z-index:20;border-color:var(--brand-2)"><div class="row between"><b id="selcount"></b>
+        <div class="row" style="gap:8px"><button id="sdone">Mark done</button><button id="ssn7">Remind again in 7 days</button><button id="sclr">Clear</button></div></div></div>
+      <div class="card flush" id="t"></div>`;
+    table($("#t"), [
+      { k: "sel", l: "", noSort: 1, f: (r) => `<input type="checkbox" data-s="${r.id}" ${sel.has(r.id) ? "checked" : ""}>` },
+      { k: "day", l: "Date", f: (r) => `<span class="small">${dayFmt(r.day)}</span>` },
+      { k: "asin", l: "ASIN", f: (r) => `<a class="mono" href="javascript:void 0" data-asin="${esc(r.asin)}" title="${esc(r.title || "")}">${esc(r.asin)}</a><div class="tiny faint" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.title || "")}</div>` },
+      { k: "change", l: "Change", f: (r) => `<span class="badge ${r.change === "Price" ? "info" : r.change === "Image" ? "good" : r.change === "Case" ? "warn" : ""}">${esc(r.change)}</span>${r.source === "system" ? ' <span class="tiny faint" title="Recorded automatically">auto</span>' : ""}` },
+      { k: "note", l: "What changed", f: (r) => `<span class="small">${esc(r.note || "")}</span>` },
+      { k: "reminder", l: "Reminder", f: (r) => r.reminder ? `<span class="small ${remCls(r)}">${dayFmt(r.reminder)}</span>${r.done ? ' <span class="badge good">done</span>' : ""}` : `<span class="faint small">—</span>` },
+      { k: "act", l: "", noSort: 1, f: (r) => canEdit() ? `${r.reminder && !r.done ? `<button class="sm" data-dn="${r.id}">Done</button>` : r.done ? `<button class="sm" data-un="${r.id}">Undo</button>` : ""} <button class="sm" data-ed="${r.id}">Edit</button>` : "" },
+    ], d.rows, { sort: f.reminder === "due" || f.reminder === "upcoming" ? "reminder" : "day", dir: f.reminder === "due" || f.reminder === "upcoming" ? 1 : -1, limit: 3000, empty: "Nothing here." , after: (t) => {
+      $$("[data-asin]", t).forEach((a) => a.onclick = () => { f = { ...f, asin: a.dataset.asin, reminder: "" }; load(); });
+      $$("[data-dn]", t).forEach((b) => b.onclick = async () => { await api("POST", `/records/${b.dataset.dn}/done`, { done: true }); load(); });
+      $$("[data-un]", t).forEach((b) => b.onclick = async () => { await api("POST", `/records/${b.dataset.un}/done`, { done: false }); load(); });
+      $$("[data-ed]", t).forEach((b) => b.onclick = () => edit(d.rows.find((r) => r.id === Number(b.dataset.ed))));
+      $$("[data-s]", t).forEach((c) => c.onchange = () => { c.checked ? sel.add(Number(c.dataset.s)) : sel.delete(Number(c.dataset.s)); updSel(); });
+    } });
+    const updSel = () => { $("#selbar").classList.toggle("hidden", !sel.size); $("#selcount").textContent = `${sel.size} selected`; };
+    updSel();
+    $("#sclr").onclick = () => { sel.clear(); draw(); };
+    $("#sdone").onclick = async () => { for (const id of sel) await api("POST", `/records/${id}/done`, { done: true }); sel.clear(); load(); };
+    $("#ssn7").onclick = async () => { for (const id of sel) await api("POST", `/records/${id}/snooze`, { days: 7 }); sel.clear(); toast("Reminders moved 7 days ahead"); load(); };
+    $$("[data-rf]").forEach((a) => a.onclick = () => { f = { asin: "", reminder: a.dataset.rf, change: "", q: "", on: "" }; load(); });
+    $("#fa").onchange = () => { f.asin = $("#fa").value.trim().toUpperCase(); if (f.asin) f.reminder = ""; load(); };
+    $("#fr").onchange = () => { f.reminder = $("#fr").value; if (f.reminder !== "on") load(); else { $("#fon-w").classList.remove("hidden"); } };
+    $("#fon").onchange = () => { f.on = $("#fon").value; load(); };
+    $("#fc").onchange = () => { f.change = $("#fc").value; load(); };
+    $("#fq").onchange = () => { f.q = $("#fq").value.trim(); load(); };
+    if ($("#fx")) $("#fx").onclick = () => { f = { asin: "", reminder: "", change: "", q: "", on: "" }; load(); };
+    $("#dl").onclick = () => downloadCsv(`asin-record-${d.today}.csv`, ["Date", "ASIN", "Change", "Reminder", "Note", "Done", "Source", "SKU", "By"], d.rows.map((r) => [r.day, r.asin, r.change, r.reminder || "", r.note || "", r.done ? "yes" : "", r.source || "", r.sku || "", r.user || ""]));
+    if ($("#new")) $("#new").onclick = () => edit({ asin: f.asin });
+    if ($("#up")) $("#up").onclick = () => {
+      const m = modal(`<h2>Upload changes</h2><p class="small">A CSV with columns <b>Date, ASIN, Change, Reminder, Note</b> (the same as your Changes sheet). Rows already in the record (same date, ASIN, change and note) are skipped.</p>
+        <label class="chk"><input type="checkbox" id="upd" checked> Mark reminders that are already in the past as done</label>
+        <div class="foot"><button id="ut" style="margin-right:auto">Download template</button><button data-close>Cancel</button><button class="primary" id="uf">Choose file…</button></div>`);
+      $("#ut", m.el).onclick = () => downloadCsv("asin-record-template.csv", ["Date", "ASIN", "Change", "Reminder", "Note"], [[d.today, "B07D91971R", "Price", addDays(d.today, 7), "Made $11.99"]]);
+      $("#uf", m.el).onclick = () => { const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".csv,.txt";
+        inp.onchange = async () => { try { const r = await api("POST", "/records/import", { csv: await inp.files[0].text(), markPastDone: $("#upd", m.el).checked }); m.close(); toast(`${r.added} added · ${r.dupes} already there${r.errors.length ? " · " + r.errors.length + " problems" : ""}`, !!r.errors.length); load(); } catch (e) { toast(e.message, true); } };
+        inp.click(); };
+    };
+    $("#set").onclick = () => {
+      const S = d.settings;
+      const m = modal(`<h2>Record settings</h2><div class="stack">
+        <label class="chk"><input type="checkbox" id="rs-e" ${S.emailEnabled ? "checked" : ""}> Send the <b>Daily ASIN changes</b> email</label>
+        <div class="form-grid"><label class="f">Send at (your time zone)<select id="rs-h">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${S.hour === h ? "selected" : ""}>${(h % 12 || 12) + (h < 12 ? " am" : " pm")}</option>`).join("")}</select></label>
+          <label class="f">Default reminder (days after the change)<input id="rs-d" type="number" min="0" value="${S.defaultReminderDays}"></label></div>
+        <label class="f">Send to (blank = the main alert email)<input id="rs-to" value="${esc(S.recipients.join(", "))}"></label>
+        <label class="chk"><input type="checkbox" id="rs-p" ${S.autoPrice ? "checked" : ""}> Record price changes made in this system automatically (not the repricer)</label>
+        <label class="chk"><input type="checkbox" id="rs-i" ${S.autoImage ? "checked" : ""}> Record image updates made in this system automatically</label></div>
+        <div class="foot"><button id="rs-pv" style="margin-right:auto">Preview email</button><button id="rs-snd">Send now</button><button data-close>Cancel</button><button class="primary" id="rs-ok" ${canEdit() ? "" : "disabled"}>Save</button></div>`);
+      const pl = () => ({ emailEnabled: $("#rs-e", m.el).checked, hour: Number($("#rs-h", m.el).value), defaultReminderDays: $("#rs-d", m.el).value, recipients: $("#rs-to", m.el).value, autoPrice: $("#rs-p", m.el).checked, autoImage: $("#rs-i", m.el).checked });
+      $("#rs-ok", m.el).onclick = async () => { await api("PUT", "/records/settings", pl()); toast("Saved"); m.close(); load(); };
+      $("#rs-pv", m.el).onclick = () => window.open("/api/records/email/preview", "_blank");
+      $("#rs-snd", m.el).onclick = async () => { try { const r = await api("POST", "/records/email/send"); toast(`Sent (${r.count} reminders)`); } catch (e) { toast(e.message, true); } };
+    };
+  };
+  const edit = (r) => {
+    const quick = [3, 7, 14, 30, 60];
+    const m = modal(`<h2>${r.id ? "Edit change" : "Add a change"}</h2><div class="form-grid">
+      <label class="f">ASIN<input id="e-a" value="${esc(r.asin || "")}" placeholder="B0…" style="text-transform:uppercase"></label>
+      <label class="f">Change<select id="e-c">${d.types.map((t) => `<option ${t === (r.change || "Price") ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+      <label class="f">Date<input id="e-d" type="date" value="${esc(r.day || d.today)}"></label>
+      <label class="f">Reminder<input id="e-r" type="date" value="${esc(r.id ? r.reminder || "" : addDays(d.today, d.settings.defaultReminderDays))}"></label>
+      <label class="f" style="grid-column:1/-1">What changed<textarea id="e-n" rows="3" placeholder="e.g. Increased price from $16.99 to $17.99 ahead of Q4 fee · Case 23219246211">${esc(r.note || "")}</textarea></label></div>
+      <div class="row small" style="gap:6px;flex-wrap:wrap"><span class="muted">Remind me in</span>${quick.map((q) => `<button class="sm" data-qd="${q}">${q} days</button>`).join("")}<button class="sm" data-qd="">No reminder</button></div>
+      <div class="foot">${r.id ? `<button class="danger" id="e-x" style="margin-right:auto">Remove</button>` : ""}<button data-close>Cancel</button><button class="primary" id="e-ok">Save</button></div>`, true);
+    $$("[data-qd]", m.el).forEach((b) => b.onclick = () => { $("#e-r", m.el).value = b.dataset.qd ? addDays($("#e-d", m.el).value || d.today, Number(b.dataset.qd)) : ""; });
+    $("#e-ok", m.el).onclick = async () => {
+      try { await api("POST", "/records", { id: r.id, asin: $("#e-a", m.el).value, change: $("#e-c", m.el).value, day: $("#e-d", m.el).value, reminder: $("#e-r", m.el).value, note: $("#e-n", m.el).value }); m.close(); toast("Saved"); load(); }
+      catch (e) { toast(e.message, true); }
+    };
+    if ($("#e-x", m.el)) $("#e-x", m.el).onclick = async () => { if (await confirmBox("Remove this change?", "", "Remove")) { await api("DELETE", `/records/${r.id}`); m.close(); load(); } };
+  };
+  load();
+};
 
 boot();
 })();

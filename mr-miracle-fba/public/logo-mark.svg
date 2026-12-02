@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="16 6 648 648" role="img" aria-label="Mr. Miracle">
+  <g transform="rotate(45 340 330)">
+    <rect x="115" y="105" width="450" height="450" rx="58" fill="#0b0b0b"/>
+    <rect x="140" y="130" width="400" height="400" rx="42" fill="none" stroke="#fff" stroke-width="12"/>
+  </g>
+  <polygon points="222,212 262,250 262,462 222,462" fill="#e3242b"/>
+  <polygon points="262,250 300,286 300,462 262,462" fill="#fff"/>
+  <polygon points="458,212 418,250 418,462 458,462" fill="#e3242b"/>
+  <polygon points="300,212 340,250 380,212 418,212 418,250 340,330 262,250 262,212" fill="#fff"/>
+  <polygon points="222,212 262,212 340,292 418,212 458,212 458,250 340,372 222,250" fill="#e3242b"/>
+  <polygon points="380,286 418,250 418,462 380,462" fill="#fff"/>
+</svg>

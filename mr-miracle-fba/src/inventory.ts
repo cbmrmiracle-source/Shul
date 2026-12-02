@@ -77,6 +77,7 @@ export function productStats(S: Store, onlyId?: number) {
     for (const it of S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, p.id)) for (const m of bySku.get(it.sku) || []) add(reserved, m.product_id, it.qty * m.qty);
   }
   for (const m of maps) { if (!skus.has(m.product_id)) skus.set(m.product_id, []); skus.get(m.product_id)!.push(m.sku); }
+  const asinOf = new Map(S.all(`SELECT sku, asin FROM products WHERE asin IS NOT NULL`).map((r) => [r.sku, r.asin]));
   // primary (else cheapest active) vendor item per product
   const vend = new Map<number, any>();
   for (const v of S.all(`SELECT vi.*, v.name vendor, v.lead_days, v.purchase_days FROM vendor_items vi LEFT JOIN vendors v ON v.id=vi.vendor_id
@@ -94,7 +95,7 @@ export function productStats(S: Store, onlyId?: number) {
       ...p, onHand: oh, reserved: rs, free: oh - rs, available: oh - rs, inbound: ib, fba: fb, total: oh + ib + fb,
       value: round2(oh * (p.avg_cost || 0)), totalValue: round2((oh + ib + fb) * (p.avg_cost || 0)),
       sold7: Math.round(a), sold14: Math.round(b), sold30: Math.round(c), perDay: round2(daily), coverDays: cover,
-      suggested: daily ? suggested : Math.min(0, suggested), skus: skus.get(p.id) || [],
+      suggested: daily ? suggested : Math.min(0, suggested), skus: skus.get(p.id) || [], asins: [...new Set((skus.get(p.id) || []).map((k) => asinOf.get(k)).filter(Boolean))],
       vendor: v ? { id: v.vendor_id, name: v.vendor, itemId: v.id, price: v.price || v.avg_price || p.avg_cost || 0, caseQty: v.case_qty, moq: v.moq, leadDays: v.lead_days, purchaseDays: v.purchase_days } : null,
     };
   });
