@@ -3261,11 +3261,24 @@ async function sendListPage(el, id) {
   let d = await GET(`/send/lists/${id}`);
   let filt = "", term = "";
   const sel = new Set();
-  const reload = async () => { d = await GET(`/send/lists/${id}`); draw(); };
+  const pref = (k, def) => { try { return localStorage.getItem(`mm-send-${k}-${id}`) || localStorage.getItem(`mm-send-${k}`) || def; } catch { return def; } };
+  const setPref = (k, v) => { try { localStorage.setItem(`mm-send-${k}-${id}`, v); localStorage.setItem(`mm-send-${k}`, v); } catch {} };
+  let density = pref("density", "compact");
+  let [sortK, sortDir] = (pref("sort", "|1")).split("|"); sortDir = Number(sortDir) || 1;
+  // keep the place on the page (and inside the table) when something is edited
+  const keepScroll = (fn) => { const y = window.scrollY, w = $(".send-wrap", el), t = w ? w.scrollTop : 0, l = w ? w.scrollLeft : 0; fn(); window.scrollTo(0, y); const w2 = $(".send-wrap", el); if (w2) { w2.scrollTop = t; w2.scrollLeft = l; } };
+  const reload = async () => { d = await GET(`/send/lists/${id}`); keepScroll(draw); };
+  const SORT = {
+    pallets: (i) => i.pallets ?? -1, asin: (i) => i.asin || "", sku: (i) => i.sku.toLowerCase(), qty: (i) => i.qty, cases: (i) => i.cases ?? -1,
+    style: (i) => i.style || "~", status: (i) => { const k = d.statuses.indexOf(i.status); return k < 0 ? 99 : k; }, notes: (i) => (i.fbaIds[0] || "") + (i.note || ""),
+    priority: (i) => i.priority ?? 1e9, l30: (i) => i.l30 || 0, products: (i) => i.parts[0]?.name || "~",
+  };
   const draw = () => {
     const S = d.summary, items = d.items;
     let rows = filt ? items.filter((i) => i.status === filt) : items;
     if (term) rows = rows.filter((i) => `${i.sku} ${i.asin || ""} ${i.title} ${i.note || ""} ${i.fbaIds.join(" ")}`.toLowerCase().includes(term));
+    if (sortK && SORT[sortK]) { const f = SORT[sortK]; rows = rows.slice().sort((a, b) => { const x = f(a), y = f(b); return (x < y ? -1 : x > y ? 1 : 0) * sortDir || a.id - b.id; }); }
+    const th = (k, label, cls = "", title = "") => `<th class="${cls} sortable" data-sort="${k}"${title ? ` title="${title}"` : ""}>${label}${sortK === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</th>`;
     const open = d.list.status === "open";
     const palPct = Math.min(100, S.pallets / S.maxPallets * 100);
     el.innerHTML = header(`Send list · ${esc(d.list.name)}`, `${open ? '<span class="badge info">Open</span>' : '<span class="badge good">Done</span>'} · started ${new Date(d.list.created_at).toLocaleDateString("en-US")} by ${esc(d.list.created_by || "")}${d.settings.autoActive ? ' · <span title="Pending / Need to order / Ordered move by themselves from warehouse stock and open POs unless you pick a status by hand">auto statuses on</span>' : ""}`,
@@ -3283,15 +3296,17 @@ async function sendListPage(el, id) {
       ${S.over ? `<div class="banner bad"><div class="txt"><b>Over ${S.maxPallets} pallets.</b> This list needs about ${fmtP(S.pallets)} pallets — move some lines to another list (Duplicate) or lower quantities.</div></div>` : ""}
       <div class="card"><div class="row between" style="flex-wrap:wrap;gap:10px">
         <div class="row" style="flex-wrap:wrap;gap:6px"><button class="fchip ${!filt ? "on" : ""}" data-f="">All <b>${items.length}</b></button>${d.statuses.filter((s) => S.byStatus[s]).map((s) => `<button class="fchip ${filt === s ? "on" : ""}" data-f="${esc(s)}">${sPill(s)} <b>${S.byStatus[s]}</b></button>`).join("")}</div>
-        <input id="q" placeholder="Search SKU, ASIN, description, FBA ID" style="width:260px" value="${esc(term)}"></div>
+        <div class="row" style="gap:8px"><label class="row small muted" style="gap:6px">Rows<select id="dens"><option value="compact" ${density === "compact" ? "selected" : ""}>Compact</option><option value="normal" ${density === "normal" ? "selected" : ""}>Normal</option><option value="roomy" ${density === "roomy" ? "selected" : ""}>Roomy</option></select></label>
+        ${sortK ? `<button class="sm" id="unsort" title="Back to the list's own order">Clear sort</button>` : ""}
+        <input id="q" placeholder="Search SKU, ASIN, description, FBA ID" style="width:260px" value="${esc(term)}"></div></div>
         ${canShip() && open ? `<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><div id="addpk" style="width:340px"></div><input id="addq" type="number" min="1" class="w-num" placeholder="qty"><button id="addgo">+ Add SKU</button><button class="primary" id="paste">Paste list…</button></div>` : ""}</div>
       <div class="card hidden" id="selbar" style="position:sticky;top:8px;z-index:20;border-color:var(--brand-2)"><div class="row between" style="flex-wrap:wrap;gap:8px">
         <b id="selcount"></b>
         <div class="row" style="gap:8px;flex-wrap:wrap">${canShip() ? `<select id="bulkst"><option value="">Set status…</option>${d.statuses.map((s) => `<option>${esc(s)}</option>`).join("")}<option value="auto">↺ Back to automatic</option></select>
           ${d.openLists.length ? `<select id="mv"><option value="">Copy to list…</option>${d.openLists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("")}</select>` : ""}
           <button class="primary" id="mkplan">Create FBA shipment →</button>` : ""}<button id="selclear">Clear</button></div></div></div>
-      <div class="card flush"><div class="tbl-wrap tall"><table class="t send-t"><thead><tr>
-        <th><input type="checkbox" id="all"></th><th class="n">Pallet</th><th>ASIN</th><th>SKU</th><th class="n">Qty</th><th class="n" title="Cases needed to pack the goods">Cases</th><th>Style</th><th>Status</th><th>Notes / FBA ID</th><th class="n" title="Order of importance">Imp.</th><th class="n" title="Units sold, last 30 days">30 days</th><th>Products · stock</th><th></th></tr></thead><tbody>
+      <div class="card flush"><div class="tbl-wrap tall send-wrap"><table class="t send-t d-${density}"><thead><tr>
+        <th><input type="checkbox" id="all"></th>${th("pallets", "Pallet", "n")}${th("asin", "ASIN")}${th("sku", "SKU")}${th("qty", "Qty", "n")}${th("cases", "Cases", "n", "Cases needed to pack the goods")}${th("style", "Style")}${th("status", "Status")}${th("notes", "Notes / FBA ID")}${th("priority", "Imp.", "n", "Order of importance")}${th("l30", "30 days", "n", "Units sold, last 30 days")}${th("products", "Products · stock")}<th></th></tr></thead><tbody>
       ${rows.map((i) => {
         const [sbg, sfg] = SEND_COLORS[i.status] || ["#eee", "#333"];
         const [ybg, yfg] = STYLE_COLORS[i.style] || ["transparent", "inherit"];
@@ -3299,7 +3314,7 @@ async function sendListPage(el, id) {
           <td><input type="checkbox" data-s="${i.id}" ${sel.has(i.id) ? "checked" : ""}></td>
           <td class="n">${i.pallets === null ? `<span class="faint" title="No units-per-pallet for this ASIN">—</span>` : fmtP(i.pallets)}</td>
           <td class="small mono">${i.asin ? `<a href="https://www.amazon.com/dp/${esc(i.asin)}" target="_blank" rel="noopener">${esc(i.asin)}</a>` : ""}</td>
-          <td class="small" title="${esc(i.title)}"><b>${esc(i.sku)}</b>${i.fnsku ? `<div class="faint mono">${esc(i.fnsku)}</div>` : ""}</td>
+          <td class="small" title="${esc(i.sku)} — ${esc(i.title)}"><b>${esc(i.sku)}</b>${i.fnsku ? `<div class="faint mono">${esc(i.fnsku)}</div>` : ""}</td>
           <td class="n">${canShip() && open && !i.plan_id ? `<input class="w-num" type="number" min="1" data-q="${i.id}" value="${i.qty}">` : `<b>${fmtN(i.qty)}</b>`}</td>
           <td class="n">${i.cases === null ? `<span class="faint" title="No units-per-case for this ASIN">—</span>` : fmtN(i.cases, i.cases % 1 ? 1 : 0)}</td>
           <td>${canShip() && open ? `<select class="ssel" data-y="${i.id}" style="background:${ybg};color:${yfg}"><option value="">—</option>${d.styles.map((s) => `<option ${s === i.style ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>` : i.style ? `<span class="spill" style="background:${ybg};color:${yfg}">${esc(i.style)}</span>` : ""}</td>
@@ -3309,12 +3324,15 @@ async function sendListPage(el, id) {
             ${canShip() ? `<div class="note-edit" data-n="${i.id}" title="Click to edit">${i.note ? esc(i.note) : `<span class="faint">+ note</span>`}</div>` : esc(i.note || "")}</td>
           <td class="n">${i.priority ?? ""}</td>
           <td class="n">${fmtN(i.l30)}${i.daysLeft !== null ? `<div class="tiny ${i.daysLeft < 14 ? "bad" : "faint"}">${fmtN(i.daysLeft)}d left</div>` : ""}</td>
-          <td class="small">${i.parts.length ? i.parts.map((p) => `<div title="${esc(p.name)}: needs ${fmtN(p.need)} (${fmtN(p.per)} per unit)"><b>${esc(p.name)}</b> <span class="${p.onHand >= p.need ? "good" : "bad"}">${fmtN(p.need)} / ${fmtN(p.onHand)}</span>${p.onPo ? ' <span class="badge info" title="On an open PO">PO</span>' : ""}</div>`).join("") : `<a class="badge warn" href="#/inv-skus">not mapped</a>`}</td>
+          <td class="small">${i.parts.length ? i.parts.map((p) => `<div title="${esc(p.name)}: needs ${fmtN(p.need)} (${fmtN(p.per)} per unit) · ${fmtN(p.onHand)} in the warehouse"><b>${esc(p.name)}</b> <span class="${p.onHand >= p.need ? "good" : "bad"}">${fmtN(p.need)} / ${fmtN(p.onHand)}</span>${p.onPo ? ' <span class="badge info" title="On an open PO">PO</span>' : ""}</div>`).join("") : `<a class="badge warn" href="#/inv-skus">not mapped</a>`}</td>
           <td>${canShip() && open && !i.plan_id ? `<button class="sm danger" data-del="${i.id}" title="Remove line">×</button>` : ""}</td></tr>`;
       }).join("") || `<tr><td colspan="13" class="empty">No lines${filt ? ` with status ${esc(filt)}` : ""}.</td></tr>`}</tbody></table></div></div>
       <p class="small muted">Products column: units needed / units in the warehouse. Pallet and cases come from <a href="#/send-pack">Pack settings</a> (units per pallet and per case for each ASIN).</p>`;
     // events
     $$("[data-f]").forEach((b) => b.onclick = () => { filt = b.dataset.f; draw(); });
+    $$("th[data-sort]").forEach((h) => h.onclick = () => { const k = h.dataset.sort; if (sortK === k) sortDir = -sortDir; else { sortK = k; sortDir = 1; } setPref("sort", `${sortK}|${sortDir}`); keepScroll(draw); });
+    if ($("#unsort")) $("#unsort").onclick = () => { sortK = ""; setPref("sort", "|1"); keepScroll(draw); };
+    $("#dens").onchange = () => { density = $("#dens").value; setPref("density", density); keepScroll(draw); };
     $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); const q = $("#q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
     const upd = async (iid, patch) => { try { await api("POST", `/send/items/${iid}`, patch); await reload(); } catch (e) { toast(e.message, true); } };
     $$("[data-st]").forEach((s) => s.onchange = () => upd(s.dataset.st, { status: s.value }));

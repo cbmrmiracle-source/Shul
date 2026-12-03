@@ -337,3 +337,20 @@ a.kpi-link:hover { border-color: var(--brand-2); transform: translateY(-1px); }
 
 .mark-img { width: 38px; height: 38px; flex: none; object-fit: contain; filter: drop-shadow(0 1px 2px rgba(0,0,0,.3)); }
 .app.mini .mark-img { width: 34px; height: 34px; }
+
+/* send list row size */
+table.send-t th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+table.send-t.d-compact td { padding-top: 3px; padding-bottom: 3px; font-size: 12.5px; line-height: 1.3; }
+table.send-t.d-compact td .small, table.send-t.d-compact .tiny { font-size: 11px; }
+table.send-t.d-compact input.w-num { padding: 2px 6px; height: 26px; }
+table.send-t.d-compact select.ssel { padding: 1px 6px; font-size: 11.5px; }
+table.send-t.d-compact button.sm { padding: 1px 7px; }
+table.send-t.d-compact td .faint.mono { display: none; }
+table.send-t.d-compact .note-edit { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+table.send-t.d-normal td { padding-top: 6px; padding-bottom: 6px; }
+table.send-t.d-roomy td { padding-top: 10px; padding-bottom: 10px; }
+table.send-t.d-compact td { white-space: nowrap; vertical-align: middle; }
+table.send-t.d-compact td:nth-child(4) b { display: inline-block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+table.send-t.d-compact td:nth-child(12) > div { display: inline-block; margin-right: 10px; max-width: 230px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+table.send-t.d-compact td .tiny.faint { display: none; }
+table.send-t.d-compact td .tiny:not(.faint) { display: inline; margin-left: 4px; }
