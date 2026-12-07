@@ -5,6 +5,7 @@ import {
   receivePo, recalcPo, savePo, skuCosts, undoDeduct,
 } from "./inventory";
 import { randomToken } from "./util";
+import { parsePaste } from "./sendlists";
 
 const need = (c: any, m: string) => { if (!c) throw new InvError(m); };
 const num = (v: any) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
@@ -58,7 +59,10 @@ export async function invRoutes(S: Store, request: Request, path: string, method
       vendorItems: S.all(`SELECT vi.*, v.name vendor, v.lead_days, v.purchase_days FROM vendor_items vi LEFT JOIN vendors v ON v.id=vi.vendor_id WHERE vi.product_id=? ORDER BY vi.is_primary DESC, vi.price`, id),
       stock: S.all(`SELECT w.id, w.name, COALESCE(s.qty,0) qty FROM warehouses w LEFT JOIN stock s ON s.warehouse_id=w.id AND s.product_id=? WHERE w.active=1 ORDER BY w.id`, id),
       moves: S.all(`SELECT m.*, w.name warehouse FROM stock_moves m LEFT JOIN warehouses w ON w.id=m.warehouse_id WHERE m.product_id=? ORDER BY m.id DESC LIMIT 300`, id),
-      openPos: S.all(`SELECT p.id, p.vendor_name, p.status, p.expected_on, i.qty, i.received, i.price FROM po_items i JOIN purchase_orders p ON p.id=i.po_id WHERE i.product_id=? AND p.status IN ('Draft','Working','Inbound','Receiving') ORDER BY p.id DESC`, id),
+      openPos: S.all(`SELECT p.id, p.vendor_name, p.status, p.expected_on, i.qty, i.received, i.price, COALESCE(i.case_qty, vi.case_qty) case_qty FROM po_items i JOIN purchase_orders p ON p.id=i.po_id LEFT JOIN vendor_items vi ON vi.id=i.vendor_item_id
+                       WHERE i.product_id=? AND p.status IN ('Draft','Working','Inbound','Receiving') ORDER BY p.created_at DESC, p.id DESC`, id),
+      pastPos: S.all(`SELECT p.id, p.vendor_name, p.status, p.created_at, p.received_at, p.expected_on, i.qty, i.received, i.price, COALESCE(i.case_qty, vi.case_qty) case_qty FROM po_items i JOIN purchase_orders p ON p.id=i.po_id LEFT JOIN vendor_items vi ON vi.id=i.vendor_item_id
+                       WHERE i.product_id=? AND p.status = 'Closed' ORDER BY p.created_at DESC, p.id DESC LIMIT 200`, id),
     };
   }
   if (pm && method === "DELETE") {
@@ -191,7 +195,23 @@ export async function invRoutes(S: Store, request: Request, path: string, method
 
   // ----- purchasing -----
   if (path === "/api/purch/forecast" && method === "GET") return productStats(S).filter((p) => p.active);
-  if (path === "/api/purch/by-sku/preview" && method === "POST") { const b = await body(); return poBySkuPreview(S, b.csv || ""); }
+  if (path === "/api/purch/by-sku/preview" && method === "POST") {
+    const b = await body();
+    if (!b.text) return poBySkuPreview(S, b.csv || "");
+    // pasted "SKU qty" / "ASIN qty" lines; a product name also works (single units)
+    const pv = parsePaste(S, b.text);
+    const rows = pv.items.map((x) => [x.sku, x.qty]);
+    const bad: { line: string; reason: string }[] = [];
+    for (const x of pv.bad) {
+      const m = x.line.match(/^(.*?)[\t,;]+\s*(\d+(?:\.\d+)?)\s*$/) || x.line.match(/^(.*\S)\s+(\d+(?:\.\d+)?)$/);
+      const name = m ? m[1].trim() : "";
+      if (m && S.one(`SELECT 1 x FROM inv_products WHERE lower(name)=lower(?) AND active=1`, name)) rows.push([S.one(`SELECT name FROM inv_products WHERE lower(name)=lower(?)`, name).name, Number(m[2])]);
+      else bad.push(x);
+    }
+    if (!rows.length) throw new InvError(bad.length ? `Nothing could be read: ${bad.slice(0, 3).map((x) => `"${x.line}" (${x.reason})`).join(", ")}` : "Paste some lines first.");
+    const q = (v: any) => `"${String(v).replace(/"/g, '""')}"`;
+    return { ...poBySkuPreview(S, "SKU,Qty\n" + rows.map((r) => `${q(r[0])},${r[1]}`).join("\n")), badLines: bad, picked: pv.picked };
+  }
   if (path === "/api/purch/by-sku/create" && method === "POST") { const b = await body(); return { ok: true, ...poBySkuCreate(S, b.lines || [], who) }; }
   if (path === "/api/purch/from-forecast" && method === "POST") { const b = await body(); return { ok: true, ids: posFromForecast(S, b.lines || [], who) }; }
   if (path === "/api/purch/pos" && method === "GET") {

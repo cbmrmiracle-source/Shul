@@ -321,6 +321,7 @@ export function savePo(S: Store, b: any, user: string) {
   }
   const po = S.one(`SELECT * FROM purchase_orders WHERE id=?`, id);
   need(po, "Purchase order not found.");
+  const priceUpdates: { name: string; old: number; price: number; caseQty: number | null }[] = [];
   const set: string[] = [], args: any[] = [];
   const f = (col: string, v: any) => { set.push(`${col}=?`); args.push(v); };
   if (b.status !== undefined) {
@@ -349,9 +350,19 @@ export function savePo(S: Store, b: any, user: string) {
       }
     }
     for (const [oid, rec] of old) if (!keep.has(oid)) { need(!rec, "A line that has received units can't be removed."); S.run(`DELETE FROM po_items WHERE id=?`, oid); }
+    // a new price on a PO becomes the vendor item's price for future orders (and its case size, if it changed)
+    for (const it of b.items) {
+      const vi = it.vendorItemId ? S.one(`SELECT id, price, case_qty, vendor_item_name FROM vendor_items WHERE id=?`, Number(it.vendorItemId)) : null;
+      if (!vi || !(n(it.price) > 0)) continue;
+      const priceChanged = Math.abs((vi.price || 0) - n(it.price)) > 0.00005;
+      const caseChanged = nn(it.caseQty) != null && n(it.caseQty) > 0 && n(it.caseQty) !== (vi.case_qty || 0);
+      if (!priceChanged && !caseChanged) continue;
+      S.run(`UPDATE vendor_items SET price=?, case_qty=? WHERE id=?`, priceChanged ? n(it.price) : vi.price, caseChanged ? n(it.caseQty) : vi.case_qty, vi.id);
+      priceUpdates.push({ name: vi.vendor_item_name, old: vi.price, price: n(it.price), caseQty: caseChanged ? n(it.caseQty) : null });
+    }
   }
   recalcPo(S, id);
-  return getPo(S, id);
+  return { ...getPo(S, id), priceUpdates };
 }
 
 /** Receive units into the PO's (or chosen) warehouse at landed cost: line price/discount/extra + PO shipping & other − discount, spread by line value. */

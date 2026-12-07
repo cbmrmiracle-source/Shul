@@ -2393,7 +2393,8 @@ async function invProductPage(el, id) {
       <div class="card flush"><div class="card-h"><h2>Stock by warehouse</h2></div><div id="st"></div></div>
       <div class="card flush"><div class="card-h"><h2>Mapped SKUs</h2><a class="small" href="#/inv-skus">Edit on SKUs page →</a></div><div id="mp"></div></div></div>
     <div class="card flush"><div class="card-h"><h2>Vendors</h2>${canEdit() ? `<button class="sm" id="addvi">+ Vendor item</button>` : ""}</div><div id="vi"></div></div>
-    ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders</h2></div><div id="op"></div></div>` : ""}
+    ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders (${d.openPos.length})</h2></div><div id="op"></div></div>` : ""}
+    ${d.pastPos?.length ? `<div class="card flush"><div class="card-h"><h2>Past purchase orders (${d.pastPos.length})</h2><span class="small muted">newest first</span></div><div id="pp"></div></div>` : ""}
     <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>`;
   table($("#st"), [{ k: "name", l: "Warehouse" }, { k: "qty", l: "Units", n: 1, f: (s) => `<b>${fmtN(s.qty)}</b>` }, { k: "v", l: "Value", n: 1, f: (s) => fmtC(s.qty * (p.avg_cost || 0)), noSort: 1 }], d.stock, { tall: false });
   table($("#mp"), [{ k: "sku", l: "SKU", f: (m) => `<span class="mono small">${esc(m.sku)}</span><div class="small faint">${esc(m.asin || "")}</div>` }, { k: "qty", l: "Units per SKU", n: 1, f: (m) => `<b>${fmtN(m.qty)}</b>` },
@@ -2403,8 +2404,17 @@ async function invProductPage(el, id) {
     { k: "lead", l: "Lead + purchase days", n: 1, f: (v) => `${fmtN(v.lead_days)} + ${fmtN(v.purchase_days)}`, noSort: 1 },
     { k: "e", l: "", noSort: 1, f: (v) => canEdit() ? `<button class="sm" data-vi="${v.id}">Edit</button>` : "" }], d.vendorItems, { tall: false, empty: "No vendor items yet.",
     after: (t) => $$("[data-vi]", t).forEach((b) => b.onclick = () => editVendorItem(d.vendorItems.find((x) => x.id === Number(b.dataset.vi)), () => invProductPage(el, id))) });
-  if ($("#op")) table($("#op"), [{ k: "id", l: "PO", f: (o) => `<a href="#/purch-pos?id=${o.id}">PO ${o.id}</a>` }, { k: "vendor_name", l: "Vendor" }, { k: "status", l: "Status" }, { k: "expected_on", l: "Expected" },
-    { k: "qty", l: "Ordered", n: 1, f: (o) => fmtN(o.qty) }, { k: "received", l: "Received", n: 1, f: (o) => fmtN(o.received) }, { k: "price", l: "Price", n: 1, f: (o) => fmtC(o.price) }], d.openPos, { tall: false });
+  const cs = (o, q) => o.case_qty > 0 ? `<b>${fmtN(q / o.case_qty, q % o.case_qty ? 1 : 0)}</b> <span class="faint small">cs</span>` : `${fmtN(q)} <span class="faint small">units</span>`;
+  const poCols = (past) => [
+    { k: "id", l: "PO", f: (o) => `<a href="#/purch-pos?id=${o.id}">PO ${o.id}</a>` }, { k: "vendor_name", l: "Vendor" },
+    past ? { k: "created_at", l: "Ordered", f: (o) => `<span class="small">${o.created_at ? new Date(o.created_at).toLocaleDateString("en-US") : ""}</span>`, sort: (o) => o.created_at || 0 } : { k: "status", l: "Status", f: (o) => `<span class="badge ${PO_BADGE[o.status] || ""}">${esc(o.status)}</span>` },
+    past ? { k: "received_at", l: "Received", f: (o) => `<span class="small">${o.received_at ? new Date(o.received_at).toLocaleDateString("en-US") : ""}</span>` } : { k: "expected_on", l: "Expected", f: (o) => `<span class="small">${esc(o.expected_on || "")}</span>` },
+    { k: "qty", l: "Cases ordered", n: 1, f: (o) => cs(o, o.qty) }, { k: "received", l: "Cases received", n: 1, f: (o) => cs(o, o.received || 0) },
+    { k: "case_qty", l: "Case size", n: 1, f: (o) => o.case_qty ? fmtN(o.case_qty) : "—" },
+    { k: "case_price", l: "Case price", n: 1, f: (o) => o.case_qty ? `<b>${fmtC(o.case_qty * o.price)}</b>` : "—", sort: (o) => (o.case_qty || 0) * o.price },
+    { k: "price", l: "Unit price", n: 1, f: (o) => `<span class="small faint">${fmtC(o.price)}</span>` }];
+  if ($("#op")) table($("#op"), poCols(false), d.openPos, { tall: false, sort: "id" });
+  if ($("#pp")) table($("#pp"), poCols(true), d.pastPos, { sort: "created_at", limit: 200 });
   table($("#mv"), moveCols(false), d.moves, { sort: "ts", empty: "No movements yet." });
   if ($("#edit")) $("#edit").onclick = () => editProduct(p, () => invProductPage(el, id));
   if ($("#addvi")) $("#addvi").onclick = () => editVendorItem({ product_id: id, product: p.name }, () => invProductPage(el, id));
@@ -2662,7 +2672,7 @@ PAGES["purch-forecast"] = async (el) => {
     const q = (p) => qty.has(p.id) ? qty.get(p.id) : Math.max(0, p.suggested);
     const selCost = [...sel].reduce((a, id) => { const p = rows.find((x) => x.id === id); return a + (p ? q(p) * (p.vendor?.price || 0) : 0); }, 0);
     el.innerHTML = header("Forecasting", "What to buy: sales across all mapped SKUs × (vendor lead + purchase days), minus warehouse, inbound and FBA stock, rounded to the case",
-      canEdit() ? `<button id="bysku">Upload PO by SKU</button><button class="primary" id="po" ${sel.size ? "" : "disabled"}>Create purchase orders (${sel.size})</button>` : "") + `
+      canEdit() ? `<button id="bysku">PO by SKU (paste)</button><button class="primary" id="po" ${sel.size ? "" : "disabled"}>Create purchase orders (${sel.size})</button>` : "") + `
       <div id="nob-slot"></div>
       <div class="card"><div class="row between"><div class="row"><div class="seg" id="seg">${[["buy", "Needs buying"], ["all", "All products"], ["over", "Overstocked"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
         <select id="vf"><option value="">All vendors</option>${[...new Set(rows.map((p) => p.vendor?.name).filter(Boolean))].sort().map((x) => `<option ${x === vf ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
@@ -2788,7 +2798,7 @@ async function poPage(el, id) {
         ${lines.map((i, k) => `<tr><td>${i.product ? `<a href="#/inv-products?id=${i.product_id}"><b>${esc(i.product)}</b></a>` : `<span class="badge warn">not linked</span>`}<div class="small faint">${esc(i.vendor_item_name || i.name || "")}</div></td>
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="qty" type="number" value="${i.qty}">` : fmtN(i.qty)}</td>
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="case_qty" type="number" value="${i.case_qty ?? ""}">` : fmtN(i.case_qty)}</td>
-          <td class="n">${i.case_qty ? fmtN(i.qty / i.case_qty, 1) : "—"}</td>
+          <td class="n">${i.case_qty > 0 ? (editable() ? `<input class="w-num" data-cases="${k}" type="number" min="0" step="any" value="${Math.round(i.qty / i.case_qty * 1000) / 1000}" title="Number of cases — sets the quantity">` : fmtN(i.qty / i.case_qty, i.qty % i.case_qty ? 1 : 0)) : "—"}</td>
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="price" type="number" step="0.0001" value="${i.price}">` : fmtC(i.price)}</td>
           <td class="n">${i.case_qty > 0 ? (editable() ? `<input class="w-num" data-cc="${k}" type="number" step="0.01" value="${Math.round(i.case_qty * i.price * 10000) / 10000}" title="Cost per case — changes the unit price">` : `<b>${fmtC(i.case_qty * i.price)}</b>`) : "—"}</td>
           <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="discount" type="number" step="0.01" value="${i.discount || 0}">` : fmtC(i.discount)}</td>
@@ -2816,8 +2826,22 @@ async function poPage(el, id) {
       shippingCost: $("#h-ship").value, otherCost: $("#h-oth").value, discount: $("#h-disc").value, amountPaid: $("#h-paid").value, notes: $("#h-notes").value,
       ...(editable() ? { items: po.items.map((i) => ({ id: i.id, productId: i.product_id, vendorItemId: i.vendor_item_id, name: i.name || i.vendor_item_name, qty: i.qty, caseQty: i.case_qty, price: i.price, discount: i.discount, extraCost: i.extra_cost })) } : {}),
     });
-    const save = async (extra = {}) => { try { po = { ...po, ...(await api("PUT", `/purch/pos/${id}`, { ...collect(), ...extra })) }; toast("Saved"); draw(); } catch (e) { toast(e.message, true); } };
+    const save = async (extra = {}) => {
+      try {
+        const r = await api("PUT", `/purch/pos/${id}`, { ...collect(), ...extra });
+        po = { ...po, ...r };
+        if (r.priceUpdates?.length) toast(`Saved · vendor price updated for future orders: ${r.priceUpdates.map((u) => `${u.name} ${fmtC(u.old)} → ${fmtC(u.price)}${u.caseQty ? ` (case ${u.caseQty})` : ""}`).join(", ")}`);
+        else toast("Saved");
+        const y = window.scrollY; draw(); window.scrollTo(0, y);
+      } catch (e) { toast(e.message, true); }
+    };
     if ($("#hsave")) $("#hsave").onclick = () => save();
+    $$("[data-cases]").forEach((inp) => inp.onchange = () => {
+      const it = po.items[Number(inp.dataset.cases)];
+      if (!(it.case_qty > 0) || inp.value === "") return;
+      it.qty = Math.round(Number(inp.value) * it.case_qty);
+      const y = window.scrollY; draw(); window.scrollTo(0, y); toast(`${inp.value} cases = ${fmtN(it.qty)} units — press Save to keep it`);
+    });
     $$("[data-cc]").forEach((inp) => inp.onchange = () => {
       const it = po.items[Number(inp.dataset.cc)];
       if (!(it.case_qty > 0) || inp.value === "") return;
@@ -3067,22 +3091,22 @@ PAGES["inv-import"] = async (el) => {
 // ---------------- purchase orders from a SKU list ----------------
 let poSkuData = null;
 function uploadPoBySku() {
-  const m = modal(`<h2>Upload PO by SKU</h2>
-    <p class="small">Upload a list of <b>Amazon SKUs and quantities</b> (units of the SKU). Each SKU is turned into products through its mapping — a 50-pack SKU × 10 becomes 500 of the single item, a kit becomes all its parts. On the next page you pick the vendor for each item and send it to a new draft or an existing draft PO.</p>
-    <p class="small muted">Columns: <b>SKU</b>, <b>Qty</b>. A product name in the SKU column also works (counts as single units).</p>
-    <div class="foot"><button id="ps-t">Download template</button><span style="flex:1"></span><button data-close>Cancel</button><button class="primary" id="ps-f">Choose file…</button></div>`);
-  $("#ps-t", m.el).onclick = () => downloadCsv("po-by-sku-template.csv", ["SKU", "Qty"], [["EXAMPLE-SKU-50PK", "10"]]);
-  $("#ps-f", m.el).onclick = () => {
-    const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".csv,.txt,text/csv";
-    inp.onchange = async () => {
-      const f = inp.files[0]; if (!f) return;
-      try {
-        poSkuData = { ...(await api("POST", "/purch/by-sku/preview", { csv: await f.text() })), file: f.name };
-        try { sessionStorage.setItem("mm-posku", JSON.stringify(poSkuData)); } catch {}
-        m.close(); location.hash = "#/purch-by-sku";
-      } catch (e) { toast(e.message, true); }
-    };
-    inp.click();
+  const m = modal(`<h2>PO by SKU</h2>
+    <label class="f">One product per line — SKU or ASIN, then the quantity (units of that SKU)
+      <textarea id="ps-t" rows="12" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace" placeholder="MrM 4lb K Bag Pk 100 A  270&#10;B07D91971R  1500&#10;Dart 6JL case of 1000, 44"></textarea></label>
+    <p class="small muted">Space, tab or comma before the quantity all work. Each SKU becomes its products through the mapping (a 50-pack × 10 = 500 singles, a kit = all its parts). A product name also works (single units). Next you pick the vendor for each item and send it to a new or existing draft PO.</p>
+    <div id="ps-res"></div>
+    <div class="foot"><button data-close>Cancel</button><button class="primary" id="ps-go">Next →</button></div>`, true);
+  setTimeout(() => $("#ps-t", m.el).focus(), 50);
+  $("#ps-go", m.el).onclick = async () => {
+    const text = $("#ps-t", m.el).value;
+    if (!text.trim()) return toast("Paste some lines first.", true);
+    try {
+      const r = await api("POST", "/purch/by-sku/preview", { text });
+      poSkuData = { ...r, file: "Pasted list", unmapped: [...(r.unmapped || []), ...(r.badLines || []).map((b) => ({ sku: b.line, qty: "", known: false, reason: b.reason }))] };
+      try { sessionStorage.setItem("mm-posku", JSON.stringify(poSkuData)); } catch {}
+      m.close(); if (location.hash === "#/purch-by-sku") route(); else location.hash = "#/purch-by-sku";
+    } catch (e) { $("#ps-res", m.el).innerHTML = `<div class="banner warn"><div class="txt">${esc(e.message)}</div></div>`; }
   };
 }
 
@@ -3115,10 +3139,10 @@ PAGES["purch-by-sku"] = async (el) => {
     }
     const total = [...groups.values()].reduce((a, g) => a + g.cost, 0), noVendor = act.filter((l) => !optOf(l)).length;
     el.innerHTML = header("Upload PO by SKU", `${esc(D.file || "")} · ${fmtN(D.skuCount)} SKU rows → ${fmtN(L.length)} products`,
-      `<a class="btn" href="#/purch-forecast">← Forecasting</a><button id="again">Upload another file</button><button id="exp">Export</button>`) + `
+      `<a class="btn" href="#/purch-forecast">← Forecasting</a><button id="again">Paste another list</button><button id="exp">Export</button>`) + `
       <div class="grid g4" style="margin-bottom:16px">${kpi("Products", fmtN(act.length), `${fmtN(L.length - act.length)} removed`)}${kpi("Units", fmtN(act.reduce((a, l) => a + qtyOf(l), 0)), "after case rounding")}
         ${kpi("Estimated cost", fmtC(total), `${groups.size} purchase order${groups.size === 1 ? "" : "s"}`)}${kpi("Need a vendor", fmtN(noVendor), noVendor ? "pick one before creating" : "all set")}</div>
-      ${D.unmapped.length ? `<div class="banner warn"><div class="txt"><b>${D.unmapped.length} SKU${D.unmapped.length === 1 ? " isn't" : "s aren't"} mapped to products</b> and ${D.unmapped.length === 1 ? "was" : "were"} left out: ${D.unmapped.map((u) => `<span class="mono">${esc(u.sku)}</span> × ${fmtN(u.qty)}${u.known ? "" : ' <span class="faint">(not an Amazon SKU)</span>'}`).join(", ")}. <a href="#/inv-skus">Map them on SKUs &amp; mappings</a> and upload again.</div></div>` : ""}
+      ${D.unmapped.length ? `<div class="banner warn"><div class="txt"><b>${D.unmapped.length} SKU${D.unmapped.length === 1 ? " isn't" : "s aren't"} mapped to products</b> and ${D.unmapped.length === 1 ? "was" : "were"} left out: ${D.unmapped.map((u) => u.reason ? `<span class="mono">${esc(u.sku)}</span> <span class="faint">(${esc(u.reason)})</span>` : `<span class="mono">${esc(u.sku)}</span> × ${fmtN(u.qty)}${u.known ? "" : ' <span class="faint">(not an Amazon SKU)</span>'}`).join(", ")}. <a href="#/inv-skus">Map them on SKUs &amp; mappings</a> (or fix the line) and paste again.</div></div>` : ""}
       <div class="card"><div class="row between"><div class="row"><span class="small muted">Default vendor for every item it sells:</span>
         <select id="dv"><option value="">— choose —</option>${vendors().map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join("")}</select>
         <span class="small muted" style="margin-left:12px">Case rounding for all:</span><select id="dr"><option value="">—</option><option value="up">Round up to full cases</option><option value="none">Exact quantities</option></select></div>
