@@ -1304,10 +1304,13 @@ function code128Svg(text, X = 1 / 90, heightIn = 0.55, quiet = 10) {
   let sum = vals[0]; for (let i = 1; i < vals.length; i++) sum += vals[i] * i;
   vals.push(sum % 103);
   const widths = vals.map((v) => C128[v]).join("") + "2331112";
-  let x = quiet, rects = "";
-  for (let i = 0; i < widths.length; i++) { const w = Number(widths[i]); if (i % 2 === 0) rects += `<rect x="${x}" y="0" width="${w}" height="100"/>`; x += w; }
-  const total = x + quiet, wIn = (total * X).toFixed(4);
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} 100" width="${wIn}in" height="${heightIn}in" style="width:${wIn}in;height:${heightIn}in" preserveAspectRatio="none" shape-rendering="crispEdges"><rect x="0" y="0" width="${total}" height="100" fill="#fff"/><g fill="#000">${rects}</g></svg>`;
+  // Drawn like 9Yard's PDF: plain vector bars in points (1 module = X inch), uniform scale,
+  // no stretching and no pixel-snapping hints, so the printer places every edge itself.
+  const u = X * 72, H = +(heightIn * 72).toFixed(2), q = quiet * u;
+  let x = q, d = "";
+  for (let i = 0; i < widths.length; i++) { const w = Number(widths[i]) * u; if (i % 2 === 0) d += `M${+x.toFixed(3)} 0h${+w.toFixed(3)}v${H}h-${+w.toFixed(3)}z`; x += w; }
+  const total = +(x + q).toFixed(3);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${H}" width="${total}pt" height="${H}pt" style="width:${total}pt;height:${H}pt;background:#fff"><path fill="#000" d="${d}"/></svg>`;
 }
 function loadBarcodes() {
   if (window.bwipjs) return Promise.resolve(window.bwipjs);
@@ -2026,7 +2029,7 @@ async function shipPlanPage(el, id) {
             <div>SHIP TO:<br><b class="big">${esc(s.warehouse || to.name || "")}</b><br>${esc(to.addressLine1 || "")}${to.addressLine2 ? " " + esc(to.addressLine2) : ""}<br>${esc(to.city || "")} ${esc(to.stateOrProvinceCode || "")} ${esc(to.postalCode || "")}</div></div>
           <div class="bar"><span>${esc(s.name || p.name)}</span></div>
           <div class="c" style="font:bold 10px 'Courier New',monospace;margin-top:4px">Purchase Order / Shipment ID</div>
-          <div class="c">${code128Svg(l.boxId, 0.0125, 0.8, 12)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
+          <div class="c">${code128Svg(l.boxId, 1 / 90, 0.55, 10)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
           <div class="ct">${esc(l.contents)}${l.mixed.length ? `<br>${l.mixed.map(esc).join(" · ")}` : ""}</div></div>`;
           if (!six) return labels.map(one).join("");
           const cells = [...Array(sheet.start - 1).fill(null), ...labels];
