@@ -1867,17 +1867,21 @@ async function shipPlanPage(el, id) {
         <label class="f">Width (in)<input type="number" step="0.1" id="ab-wd" value="${sp.width ?? ""}"></label>
         <label class="f">Height (in)<input type="number" step="0.1" id="ab-h" value="${sp.height ?? ""}"></label></div>
         <p class="small" id="ab-sum"></p>
-        <div class="foot"><button data-close>Cancel</button><button class="primary" id="ab-ok">Add boxes</button></div>`);
+        <div class="foot"><button data-close>Cancel</button><button id="ab-ok">Add boxes</button><button class="primary" id="ab-pr" title="Add the boxes and open just their labels to print">Add boxes &amp; print</button></div>`);
       const sum = () => { const u = +$("#ab-u", m.el).value, n = +$("#ab-n", m.el).value; $("#ab-sum", m.el).innerHTML = `${n} box${n === 1 ? "" : "es"} × ${u} = <b>${fmtN(u * n)}</b> units${u * n > left ? ` <span class="bad">(${fmtN(u * n - left)} more than left)</span>` : ` · ${fmtN(left - u * n)} left after`}`; };
       $("#ab-u", m.el).oninput = sum; $("#ab-n", m.el).oninput = sum; sum();
-      $("#ab-ok", m.el).onclick = () => {
+      const add = (andPrint) => {
         const u = Math.round(+$("#ab-u", m.el).value), n = Math.round(+$("#ab-n", m.el).value);
         if (!(u > 0 && n > 0)) return toast("Enter units per box and number of boxes.", true);
         if (u * n > left) return toast(`That's ${u * n - left} more than the units left.`, true);
         const dims = { weight: num($("#ab-w", m.el).value), length: num($("#ab-l", m.el).value), width: num($("#ab-wd", m.el).value), height: num($("#ab-h", m.el).value) };
-        for (let k = 0; k < n; k++) boxList[s.shipmentId].push({ items: [{ msku, qty: u }], ...dims });
+        const L = boxList[s.shipmentId], first = L.length;
+        for (let k = 0; k < n; k++) L.push({ items: [{ msku, qty: u }], ...dims });
         m.close(); changed();
+        if (andPrint) printLabels(s, Array.from({ length: n }, (_, k) => first + k)); // opens the labels of just these boxes
       };
+      $("#ab-ok", m.el).onclick = () => add(false);
+      $("#ab-pr", m.el).onclick = () => add(true);
     };
     const num = (v) => (v === "" || v === null ? null : Number(v));
 
@@ -1964,7 +1968,17 @@ async function shipPlanPage(el, id) {
       w.document.write("<p style='font:14px Arial;padding:20px'>Preparing labels…</p>");
       let bw;
       try { bw = await loadBarcodes(); } catch (e) { w.close(); return toast("Couldn't load the barcode generator — check your connection.", true); }
-      const svg = (opts, style) => { try { return bw.toSVG(opts).replace("<svg ", `<svg style="${style}" preserveAspectRatio="none" `); } catch (e) { return `<p style="color:red">Barcode error: ${esc(e.message || e)}</p>`; } };
+      // barcodes at a fixed bar width (no stretching): every bar/module is exactly X inches, like 9Yard's labels
+      const svgX = (opts, X, maxW, fixedH) => {
+        try {
+          let sv = bw.toSVG({ ...opts, scale: 1 });
+          const vb = (sv.match(/viewBox="([^"]+)"/) || [])[1]?.split(/\s+/).map(Number) || [0, 0, 100, 30];
+          let x = X; if (vb[2] * x > maxW) x = maxW / vb[2];
+          const wIn = (vb[2] * x).toFixed(3), hIn = (fixedH ?? vb[3] * x).toFixed(3);
+          sv = sv.replace(/<svg ([^>]*?)width="[^"]*"\s*height="[^"]*"/, "<svg $1").replace("<svg ", `<svg width="${wIn}in" height="${hIn}in" style="width:${wIn}in;height:${hIn}in" shape-rendering="crispEdges" preserveAspectRatio="${fixedH ? "none" : "xMidYMid meet"}" `);
+          return sv;
+        } catch (e) { return `<p style="color:red">Barcode error: ${esc(e.message || e)}</p>`; }
+      };
       w.document.open();
       const six = fmt !== "4x6";
       const W = six ? sheet.w : 4, H = six ? sheet.h : 6;
@@ -1975,7 +1989,7 @@ async function shipPlanPage(el, id) {
         : "@page{size:4in 6in;margin:0}.lab{width:4in;height:6in;page-break-after:always}";
       const pdfH = (six ? Math.max(0.6, H * 0.24) : 1.15).toFixed(2), c128H = (six ? Math.max(0.35, H * 0.12) : 0.7).toFixed(2), bcW = (W - 0.5).toFixed(2);
       w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Box labels ${esc(s.confirmationId)}</title>
-        <style>${page}body{margin:0;font-family:Arial,Helvetica,sans-serif;font-size:${Math.round(100 * k)}%}.lab{box-sizing:border-box;padding:${six ? 0.1 : 0.15}in;overflow:hidden;display:flex;flex-direction:column}.blank{visibility:hidden}
+        <style>${page}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:Arial,Helvetica,sans-serif;font-size:${Math.round(100 * k)}%}.lab{box-sizing:border-box;padding:${six ? 0.1 : 0.15}in;overflow:hidden;display:flex;flex-direction:column}.blank{visibility:hidden}
         .c{text-align:center}.tiny{font:9px 'Courier New',monospace}.bar{background:#000;color:#fff;font-weight:bold;padding:2px 6px;display:flex;justify-content:space-between;font-size:13px}
         .two{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:10.5px;margin:4px 0;border-top:2px solid #000;padding-top:3px}.two b.big{font-size:20px}
         .hd{display:flex;justify-content:space-between;align-items:center;border-top:2px solid #000;margin-top:2px}.hd .fba{font:bold 18px 'Courier New',monospace}
@@ -1985,14 +1999,14 @@ async function shipPlanPage(el, id) {
         </head><body>
         ${(() => {
           const one = (l) => `<div class="lab">
-          <div class="c">${svg({ bcid: "pdf417", text: l.twoD, columns: 6, scale: 2, padding: 2 }, `width:${bcW}in;height:${pdfH}in`)}</div><div class="tiny c">${esc(l.twoD.length > 70 ? l.twoD.slice(0, 70) + "…" : l.twoD)}</div>
+          <div class="c">${svgX({ bcid: "pdf417", text: l.twoD, columns: 4, rowmult: 3, paddingwidth: 2, paddingheight: 2 }, 0.019, Number(bcW))}</div><div class="tiny c">${esc(l.twoD.length > 70 ? l.twoD.slice(0, 70) + "…" : l.twoD)}</div>
           <div class="c" style="font-size:9px;font-weight:bold;letter-spacing:.5px">PLEASE LEAVE THIS LABEL UNCOVERED</div>
           <div class="hd"><span class="fba">FBA</span><span class="bar" style="flex:1;margin-left:10px;min-height:1.15em"></span></div>
           <div class="two"><div>SHIP FROM:<br><b>${esc(from.name || "")}</b><br>${esc(from.addressLine1 || "")}${from.addressLine2 ? " " + esc(from.addressLine2) : ""}<br>${esc(from.city || "")} ${esc(from.stateOrProvinceCode || "")} ${esc(from.postalCode || "")} ${esc(from.countryCode || "")}</div>
             <div>SHIP TO:<br><b class="big">${esc(s.warehouse || to.name || "")}</b><br>${esc(to.addressLine1 || "")}${to.addressLine2 ? " " + esc(to.addressLine2) : ""}<br>${esc(to.city || "")} ${esc(to.stateOrProvinceCode || "")} ${esc(to.postalCode || "")}</div></div>
           <div class="bar"><span>${esc(s.name || p.name)}</span></div>
           <div class="c" style="font:bold 10px 'Courier New',monospace;margin-top:4px">Purchase Order / Shipment ID</div>
-          <div class="c">${svg({ bcid: "code128", text: l.boxId, height: 14, scale: 2 }, `width:${bcW}in;height:${c128H}in`)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
+          <div class="c">${svgX({ bcid: "code128", text: l.boxId, height: 10, paddingwidth: 10 }, 0.0105, Number(bcW), six ? 0.45 : 0.6)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
           <div class="ct">${esc(l.contents)}${l.mixed.length ? `<br>${l.mixed.map(esc).join(" · ")}` : ""}</div></div>`;
           if (!six) return labels.map(one).join("");
           const cells = [...Array(sheet.start - 1).fill(null), ...labels];
