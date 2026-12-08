@@ -250,7 +250,7 @@ const NAV_GROUPS = [
   { key: "sales", label: "Sales", icon: "sales", items: [["dashboard", "Sales dashboard", "sales"], ["pnl", "Profit & loss", "money"], ["sales", "Sales analysis", "sales"], ["price", "Price vs sales", "price"], ["grid", "Daily grid", "grid"], ["compare", "Compare periods", "compare"], ["expenses", "Expenses", "doc"], ["fifo", "FIFO costs", "chart"]] },
   { key: "pricing", label: "Pricing", icon: "tag", items: [["repricer", "Repricer", "repricer"], ["pricing", "Mr Miracle pricing", "tag"]] },
   { key: "monitoring", label: "Monitoring", icon: "fees", items: [["records", "Record", "list"], ["fees", "FBA fee changes", "fees"], ["sellers", "Seller count", "sellers"]] },
-  { key: "fba", label: "FBA", icon: "truck", items: [["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["send-pack", "Pack settings", "box"], ["shipping", "Shipping", "truck"]] },
+  { key: "fba", label: "FBA", icon: "truck", items: [["inventory", "Inventory status", "inv"], ["send", "Send lists", "list"], ["send-pack", "Pack settings", "box"], ["shipping", "Shipping", "truck"], ["scan", "Warehouse scanning", "box"]] },
   { key: "inventory", label: "Inventory", icon: "box", items: [["inv-products", "Products", "box"], ["inv-skus", "SKUs & mappings", "link"], ["inv-vendors", "Vendors", "users"], ["inv-vendor-items", "Vendor items", "tag"], ["inv-moves", "Stock movements", "swap"], ["inv-warehouses", "Warehouses", "home"], ["inv-import", "Uploads", "upload"]] },
   { key: "purchasing", label: "Purchasing", icon: "doc", items: [["purch-forecast", "Forecasting", "chart"], ["purch-pos", "Purchase orders", "doc"]] },
   { key: "listings", label: "Listings", icon: "img", items: [["images", "Image updates", "img"]] },
@@ -261,13 +261,14 @@ const SECTION_LABELS = Object.fromEntries(NAV_GROUPS.map((g) => [g.key, g.label]
 const EXTRA_PAGES = { "purch-by-sku": "purchasing" };
 const PAGE_SECTION = { ...Object.fromEntries(NAV_GROUPS.flatMap((g) => g.items.map((i) => [i[0], g.key]))), ...EXTRA_PAGES };
 // warehouse accounts: only these pages, whatever sections they have
-const WAREHOUSE_PAGES = new Set(["overview", "inventory", "send", "send-pack", "shipping", "inv-products", "inv-moves", "purch-pos"]);
+const WAREHOUSE_PAGES = new Set(["overview", "inventory", "send", "send-pack", "shipping", "scan", "inv-products", "inv-moves", "purch-pos"]);
 const hasSection = (k) => k === "overview" || state.me.role === "admin" || !state.me.sections || state.me.sections.includes(k);
 const pageAllowed = (p) => {
   const sec = PAGE_SECTION[p];
   if (!sec || !hasSection(sec)) return false;
   if (state.me.role === "warehouse" && !WAREHOUSE_PAGES.has(p)) return false;
   if (p === "users" && state.me.role !== "admin") return false;
+  if (p === "scan" && !state.me.features?.scan) return false; // turned off by an admin: not shown at all
   return true;
 };
 const navGroups = () => NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => pageAllowed(i[0])) })).filter((g) => g.items.length);
@@ -343,6 +344,7 @@ async function route() {
   let r = (location.hash.replace(/^#\/?/, "").split("?")[0] || "overview");
   if (!pageAllowed(r)) r = "overview";
   state.route = r;
+  $("#app").classList.toggle("scan-mode", r === "scan");
   drawNav();
   $("#side").classList.remove("open");
   const main = $("#main");
@@ -1312,6 +1314,55 @@ function code128Svg(text, X = 1 / 90, heightIn = 0.55, quiet = 10) {
   const total = +(x + q).toFixed(3);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${H}" width="${total}pt" height="${H}pt" style="width:${total}pt;height:${H}pt;background:#fff"><path fill="#000" d="${d}"/></svg>`;
 }
+// Box label document (FBA carton labels) — used by the shipment page and Warehouse scanning
+function boxLabelHtml(bw, { s, planName, from, to, labels, six, sheet = {} }) {
+  // barcodes at a fixed bar width (no stretching): every bar/module is exactly X inches, like 9Yard's labels
+  const svgX = (opts, X, maxW, fixedH) => {
+    try {
+      let sv = bw.toSVG({ ...opts, scale: 1 });
+      const vb = (sv.match(/viewBox="([^"]+)"/) || [])[1]?.split(/\s+/).map(Number) || [0, 0, 100, 30];
+      let x = X; if (vb[2] * x > maxW) x = maxW / vb[2];
+      const wIn = (vb[2] * x).toFixed(3), hIn = (fixedH ?? vb[3] * x).toFixed(3);
+      sv = sv.replace(/<svg ([^>]*?)width="[^"]*"\s*height="[^"]*"/, "<svg $1").replace("<svg ", `<svg width="${wIn}in" height="${hIn}in" style="width:${wIn}in;height:${hIn}in" shape-rendering="crispEdges" preserveAspectRatio="${fixedH ? "none" : "xMidYMid meet"}" `);
+      return sv;
+    } catch (e) { return `<p style="color:red">Barcode error: ${esc(e.message || e)}</p>`; }
+  };
+  const W = six ? sheet.w : 4, H = six ? sheet.h : 6;
+  // compact layout for the smaller 6-up label
+  const k = six ? Math.min(1, H / 5.2) : 1;
+  const page = six
+    ? `@page{size:8.5in 11in;margin:0}.sheet{display:grid;grid-template-columns:repeat(2,${W}in);grid-auto-rows:${H}in;column-gap:${sheet.gapX}in;row-gap:${sheet.gapY}in;padding:${sheet.top}in 0 0 ${sheet.left}in;page-break-after:always;box-sizing:border-box;width:8.5in;height:11in;overflow:hidden}.lab{width:${W}in;height:${H}in}`
+    : "@page{size:4in 6in;margin:0}.lab{width:4in;height:6in;page-break-after:always}";
+  const pdfH = (six ? Math.max(0.6, H * 0.24) : 1.15).toFixed(2), c128H = (six ? Math.max(0.35, H * 0.12) : 0.7).toFixed(2), bcW = (W - 0.5).toFixed(2);
+  return (`<!doctype html><html><head><meta charset="utf-8"><title>Box labels ${esc(s.confirmationId)}</title>
+    <style>${page}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:Arial,Helvetica,sans-serif;font-size:${Math.round(100 * k)}%}.lab{box-sizing:border-box;padding:${six ? 0.1 : 0.15}in;overflow:hidden;display:flex;flex-direction:column}.blank{visibility:hidden}
+    .c{text-align:center}.tiny{font:9px 'Courier New',monospace}.bar{background:#000;color:#fff;font-weight:bold;padding:2px 6px;display:flex;justify-content:space-between;font-size:13px}
+    .two{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:10.5px;margin:4px 0;border-top:2px solid #000;padding-top:3px}.two b.big{font-size:20px}
+    .hd{display:flex;justify-content:space-between;align-items:center;border-top:2px solid #000;margin-top:2px}.hd .fba{font:bold 18px 'Courier New',monospace}
+    .ct{font:bold 10px 'Courier New',monospace;border-top:2px solid #000;padding-top:3px;margin-top:auto;text-align:right}svg{display:block;margin:0 auto}
+    ${six ? ".two{font-size:9px;margin:2px 0}.two b.big{font-size:15px}.bar{font-size:11px;padding:1px 5px}.hd .fba{font-size:14px}.ct{font-size:8.5px}" : ""}
+    @media screen{body{background:#eee}.sheet,.lab{background:#fff;margin:12px auto;outline:1px dashed #bbb}.sheet .lab{margin:0;outline:1px dotted #ccc}}</style>
+    </head><body>
+    ${(() => {
+      const one = (l) => `<div class="lab">
+      <div class="c">${svgX({ bcid: "pdf417", text: l.twoD, columns: 4, rowmult: 3, paddingwidth: 2, paddingheight: 2 }, 0.019, Number(bcW))}</div><div class="tiny c">${esc(l.twoD.length > 70 ? l.twoD.slice(0, 70) + "…" : l.twoD)}</div>
+      <div class="c" style="font-size:9px;font-weight:bold;letter-spacing:.5px">PLEASE LEAVE THIS LABEL UNCOVERED</div>
+      <div class="hd"><span class="fba">FBA</span><span class="bar" style="flex:1;margin-left:10px;min-height:1.15em"></span></div>
+      <div class="two"><div>SHIP FROM:<br><b>${esc(from.name || "")}</b><br>${esc(from.addressLine1 || "")}${from.addressLine2 ? " " + esc(from.addressLine2) : ""}<br>${esc(from.city || "")} ${esc(from.stateOrProvinceCode || "")} ${esc(from.postalCode || "")} ${esc(from.countryCode || "")}</div>
+        <div>SHIP TO:<br><b class="big">${esc(s.warehouse || to.name || "")}</b><br>${esc(to.addressLine1 || "")}${to.addressLine2 ? " " + esc(to.addressLine2) : ""}<br>${esc(to.city || "")} ${esc(to.stateOrProvinceCode || "")} ${esc(to.postalCode || "")}</div></div>
+      <div class="bar"><span>${esc(s.name || planName)}</span></div>
+      <div class="c" style="font:bold 10px 'Courier New',monospace;margin-top:4px">Purchase Order / Shipment ID</div>
+      <div class="c">${code128Svg(l.boxId, 1 / 90, 0.55, 10)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
+      <div class="ct">${esc(l.contents)}${l.mixed.length ? `<br>${l.mixed.map(esc).join(" · ")}` : ""}</div></div>`;
+      if (!six) return labels.map(one).join("");
+      const cells = [...Array(sheet.start - 1).fill(null), ...labels];
+      let out = "";
+      for (let i = 0; i < cells.length; i += 6) out += `<div class="sheet">${cells.slice(i, i + 6).map((l) => l ? one(l) : `<div class="lab blank"></div>`).join("")}</div>`;
+      return out;
+    })()}
+    </body></html>`);
+}
+
 function loadBarcodes() {
   if (window.bwipjs) return Promise.resolve(window.bwipjs);
   if (!barcodeLib) barcodeLib = new Promise((res, rej) => {
@@ -1788,7 +1839,7 @@ async function shipPlanPage(el, id) {
     const asinOf = (s, msku) => (s.items || []).find((x) => x.msku === msku)?.asin || itemInfo[msku]?.asin || itemInfo[msku]?.cur_asin || msku;
     const fnskuOf = (s, msku) => (s.items || []).find((x) => x.msku === msku)?.fnsku || itemInfo[msku]?.fnsku || itemInfo[msku]?.cur_fnsku || "";
     const boxedOf = (s, msku) => boxList[s.shipmentId].reduce((a, b) => a + (b.items.find((x) => x.msku === msku)?.qty || 0), 0);
-    const save = debounce(async () => { try { await api("PUT", `/ship/plans/${id}`, { boxList }); } catch (e) { toast("Not saved: " + e.message, true); } }, 600);
+    const save = debounce(async () => { try { const r = await api("PUT", `/ship/plans/${id}`, { boxList, boxRev: d.boxRev || 0 }); if (r && r.boxRev !== undefined) d.boxRev = r.boxRev; } catch (e) { toast("Not saved: " + e.message, true); } }, 600);
     const changed = () => { save(); draw(); drawSummary(); };
     const lastDims = () => { const L = boxList[shipments[cur].shipmentId]; const b = [...L].reverse().find((x) => x.length); return b ? { length: b.length, width: b.width, height: b.height, weight: b.weight } : {}; };
 
@@ -2016,53 +2067,8 @@ async function shipPlanPage(el, id) {
       w.document.write("<p style='font:14px Arial;padding:20px'>Preparing labels…</p>");
       let bw;
       try { bw = await loadBarcodes(); } catch (e) { w.close(); return toast("Couldn't load the barcode generator — check your connection.", true); }
-      // barcodes at a fixed bar width (no stretching): every bar/module is exactly X inches, like 9Yard's labels
-      const svgX = (opts, X, maxW, fixedH) => {
-        try {
-          let sv = bw.toSVG({ ...opts, scale: 1 });
-          const vb = (sv.match(/viewBox="([^"]+)"/) || [])[1]?.split(/\s+/).map(Number) || [0, 0, 100, 30];
-          let x = X; if (vb[2] * x > maxW) x = maxW / vb[2];
-          const wIn = (vb[2] * x).toFixed(3), hIn = (fixedH ?? vb[3] * x).toFixed(3);
-          sv = sv.replace(/<svg ([^>]*?)width="[^"]*"\s*height="[^"]*"/, "<svg $1").replace("<svg ", `<svg width="${wIn}in" height="${hIn}in" style="width:${wIn}in;height:${hIn}in" shape-rendering="crispEdges" preserveAspectRatio="${fixedH ? "none" : "xMidYMid meet"}" `);
-          return sv;
-        } catch (e) { return `<p style="color:red">Barcode error: ${esc(e.message || e)}</p>`; }
-      };
       w.document.open();
-      const six = fmt !== "4x6";
-      const W = six ? sheet.w : 4, H = six ? sheet.h : 6;
-      // compact layout for the smaller 6-up label
-      const k = six ? Math.min(1, H / 5.2) : 1;
-      const page = six
-        ? `@page{size:8.5in 11in;margin:0}.sheet{display:grid;grid-template-columns:repeat(2,${W}in);grid-auto-rows:${H}in;column-gap:${sheet.gapX}in;row-gap:${sheet.gapY}in;padding:${sheet.top}in 0 0 ${sheet.left}in;page-break-after:always;box-sizing:border-box;width:8.5in;height:11in;overflow:hidden}.lab{width:${W}in;height:${H}in}`
-        : "@page{size:4in 6in;margin:0}.lab{width:4in;height:6in;page-break-after:always}";
-      const pdfH = (six ? Math.max(0.6, H * 0.24) : 1.15).toFixed(2), c128H = (six ? Math.max(0.35, H * 0.12) : 0.7).toFixed(2), bcW = (W - 0.5).toFixed(2);
-      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Box labels ${esc(s.confirmationId)}</title>
-        <style>${page}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:Arial,Helvetica,sans-serif;font-size:${Math.round(100 * k)}%}.lab{box-sizing:border-box;padding:${six ? 0.1 : 0.15}in;overflow:hidden;display:flex;flex-direction:column}.blank{visibility:hidden}
-        .c{text-align:center}.tiny{font:9px 'Courier New',monospace}.bar{background:#000;color:#fff;font-weight:bold;padding:2px 6px;display:flex;justify-content:space-between;font-size:13px}
-        .two{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:10.5px;margin:4px 0;border-top:2px solid #000;padding-top:3px}.two b.big{font-size:20px}
-        .hd{display:flex;justify-content:space-between;align-items:center;border-top:2px solid #000;margin-top:2px}.hd .fba{font:bold 18px 'Courier New',monospace}
-        .ct{font:bold 10px 'Courier New',monospace;border-top:2px solid #000;padding-top:3px;margin-top:auto;text-align:right}svg{display:block;margin:0 auto}
-        ${six ? ".two{font-size:9px;margin:2px 0}.two b.big{font-size:15px}.bar{font-size:11px;padding:1px 5px}.hd .fba{font-size:14px}.ct{font-size:8.5px}" : ""}
-        @media screen{body{background:#eee}.sheet,.lab{background:#fff;margin:12px auto;outline:1px dashed #bbb}.sheet .lab{margin:0;outline:1px dotted #ccc}}</style>
-        </head><body>
-        ${(() => {
-          const one = (l) => `<div class="lab">
-          <div class="c">${svgX({ bcid: "pdf417", text: l.twoD, columns: 4, rowmult: 3, paddingwidth: 2, paddingheight: 2 }, 0.019, Number(bcW))}</div><div class="tiny c">${esc(l.twoD.length > 70 ? l.twoD.slice(0, 70) + "…" : l.twoD)}</div>
-          <div class="c" style="font-size:9px;font-weight:bold;letter-spacing:.5px">PLEASE LEAVE THIS LABEL UNCOVERED</div>
-          <div class="hd"><span class="fba">FBA</span><span class="bar" style="flex:1;margin-left:10px;min-height:1.15em"></span></div>
-          <div class="two"><div>SHIP FROM:<br><b>${esc(from.name || "")}</b><br>${esc(from.addressLine1 || "")}${from.addressLine2 ? " " + esc(from.addressLine2) : ""}<br>${esc(from.city || "")} ${esc(from.stateOrProvinceCode || "")} ${esc(from.postalCode || "")} ${esc(from.countryCode || "")}</div>
-            <div>SHIP TO:<br><b class="big">${esc(s.warehouse || to.name || "")}</b><br>${esc(to.addressLine1 || "")}${to.addressLine2 ? " " + esc(to.addressLine2) : ""}<br>${esc(to.city || "")} ${esc(to.stateOrProvinceCode || "")} ${esc(to.postalCode || "")}</div></div>
-          <div class="bar"><span>${esc(s.name || p.name)}</span></div>
-          <div class="c" style="font:bold 10px 'Courier New',monospace;margin-top:4px">Purchase Order / Shipment ID</div>
-          <div class="c">${code128Svg(l.boxId, 1 / 90, 0.55, 10)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
-          <div class="ct">${esc(l.contents)}${l.mixed.length ? `<br>${l.mixed.map(esc).join(" · ")}` : ""}</div></div>`;
-          if (!six) return labels.map(one).join("");
-          const cells = [...Array(sheet.start - 1).fill(null), ...labels];
-          let out = "";
-          for (let i = 0; i < cells.length; i += 6) out += `<div class="sheet">${cells.slice(i, i + 6).map((l) => l ? one(l) : `<div class="lab blank"></div>`).join("")}</div>`;
-          return out;
-        })()}
-        </body></html>`);
+      w.document.write(boxLabelHtml(bw, { s, planName: p.name, from, to, labels, six: fmt !== "4x6", sheet }));
       w.document.close();
       setTimeout(() => { try { w.focus(); w.print(); } catch { /* user can print manually */ } }, 400);
       for (const i of idxs) { L[i].printed = (L[i].printed || 0) + 1; L[i].reprint = false; }
@@ -2205,6 +2211,53 @@ PAGES.images = async (el, params) => {
 };
 
 // ---------------- settings & sync ----------------
+// Admin → Settings → Warehouse scanning: turn the tablet packing mode on/off and set its box sizes
+async function scanSettings(el) {
+  let c = await GET("/ship/scan/config");
+  const draw = () => {
+    el.innerHTML = `<div class="grid g2"><div class="card"><h2>Warehouse scanning</h2>
+      <p class="small muted">A full-screen tablet mode (FBA → Warehouse scanning) where the warehouse packs FBA boxes by scanning each item. Pick a shipment, pick a box size, scan, “Close box” → the box is added to the shipment and its label prints. When it's off, it isn't shown to anyone.</p>
+      <label class="row" style="gap:10px;margin:12px 0"><input type="checkbox" id="ss-on" ${c.enabled ? "checked" : ""}><b>Turn on Warehouse scanning</b></label>
+      <div class="stack">
+        <label class="row" style="gap:8px"><input type="checkbox" id="ss-w" ${c.askWeight ? "checked" : ""}>Ask for the box weight when a box is closed (Amazon needs a weight)</label>
+        <label class="row" style="gap:8px"><input type="checkbox" id="ss-p" ${c.autoPrint ? "checked" : ""}>Print the box label as soon as the box is closed</label>
+        <label class="row" style="gap:8px"><input type="checkbox" id="ss-l" ${c.learnCodes ? "checked" : ""}>Unknown barcode → packer picks the item and the barcode is remembered</label>
+        <label class="row" style="gap:8px"><input type="checkbox" id="ss-o" ${c.overScan ? "checked" : ""}>Allow packing more units than the shipment has (normally blocked)</label>
+      </div>
+      <div class="form-grid" style="margin-top:12px">
+        <label class="f">Label<select id="ss-fmt"><option value="4x6" ${c.labelFormat !== "6up" ? "selected" : ""}>4×6 thermal</option><option value="6up" ${c.labelFormat === "6up" ? "selected" : ""}>6 per page (Avery 94215)</option></select></label>
+        <label class="f">Default box weight (lb, optional)<input type="number" step="0.1" id="ss-dw" value="${c.defaultWeight ?? ""}"></label>
+      </div></div>
+      <div class="card"><h2>Box sizes</h2><p class="small muted">The buttons the packer sees. Inches; Amazon allows up to 25 in a side. Weight (optional) pre-fills the weight for that size.</p>
+        <div class="tbl-wrap"><table class="t"><thead><tr><th>Name</th><th class="n">L</th><th class="n">W</th><th class="n">H</th><th class="n">Weight</th><th></th></tr></thead><tbody>
+        ${c.sizes.map((z, i) => `<tr><td><input data-z="${i}" data-k="name" value="${esc(z.name)}" style="width:140px"></td>${["length", "width", "height", "weight"].map((k) => `<td class="n"><input class="w-num" type="number" step="0.1" data-z="${i}" data-k="${k}" value="${z[k] ?? ""}"></td>`).join("")}<td><button class="sm" data-zdel="${i}">×</button></td></tr>`).join("")}
+        </tbody></table></div>
+        <div class="row" style="margin-top:8px"><button class="sm" id="ss-add">+ Add size</button></div>
+        <hr class="sep"><div class="small"><b>Custom box</b> starts as <input class="w-num" type="number" id="ss-cl" value="${c.custom.length}"> × <input class="w-num" type="number" id="ss-cw" value="${c.custom.width}"> × <input class="w-num" type="number" id="ss-ch" value="${c.custom.height}"> in (the packer can change it)</div>
+      </div></div>
+      <div class="card"><h2>Tablet & thermal printer set-up</h2><ul class="small" style="margin:0;padding-left:18px;line-height:1.7">
+        <li>Sign the tablet in with a <b>warehouse</b> account and open FBA → Warehouse scanning. Tap ⛶ for full screen.</li>
+        <li>A USB / Bluetooth barcode scanner works as a keyboard: set it to send <b>Enter</b> after each scan (most do by default).</li>
+        <li>Set the thermal printer's paper to <b>4 × 6 in</b>, margins none, scale 100%.</li>
+        <li>Browsers always show the print dialog. To print with no dialog on a Windows tablet / Chromebook, start Chrome with <span class="mono">--kiosk-printing</span> and the thermal printer as the default printer.</li>
+      </ul></div>
+      <div class="row" style="margin-top:12px"><button class="primary" id="ss-save">Save</button></div>`;
+    const read = () => {
+      $$("[data-z]", el).forEach((i) => { const z = c.sizes[+i.dataset.z]; z[i.dataset.k] = i.dataset.k === "name" ? i.value : (i.value === "" ? null : Number(i.value)); });
+    };
+    $$("[data-zdel]", el).forEach((b) => b.onclick = () => { read(); c.sizes.splice(+b.dataset.zdel, 1); draw(); });
+    $("#ss-add", el).onclick = () => { read(); c.sizes.push({ name: "New size", length: 12, width: 12, height: 12 }); draw(); };
+    $("#ss-save", el).onclick = async () => {
+      read();
+      const body = { enabled: $("#ss-on", el).checked, askWeight: $("#ss-w", el).checked, autoPrint: $("#ss-p", el).checked, learnCodes: $("#ss-l", el).checked, overScan: $("#ss-o", el).checked,
+        labelFormat: $("#ss-fmt", el).value, defaultWeight: $("#ss-dw", el).value, sizes: c.sizes, custom: { length: $("#ss-cl", el).value, width: $("#ss-cw", el).value, height: $("#ss-ch", el).value } };
+      try { c = await api("PUT", "/ship/scan/config", body); state.me.features = { ...(state.me.features || {}), scan: c.enabled }; drawNav(); toast(c.enabled ? "Saved — Warehouse scanning is on (FBA menu)." : "Saved — Warehouse scanning is off."); draw(); }
+      catch (e) { toast(e.message, true); }
+    };
+  };
+  draw();
+}
+
 PAGES.settings = async (el) => {
   const d = await GET("/system");
   const sec = d.secrets;
@@ -2213,7 +2266,7 @@ PAGES.settings = async (el) => {
     ["reprice", "Repricer", "every 15 min"], ["sellers", "Seller count check", "every 30 min"]];
   const st = (k) => sec[k] === "worker-secret" ? '<span class="badge good">set (Worker secret)</span>' : sec[k] ? '<span class="badge good">set</span>' : '<span class="badge">not set</span>';
   el.innerHTML = header("Settings & sync") + `
-    <div class="tabs"><button data-t="conn" class="on">Connections</button><button data-t="sync">Data sync</button><button data-t="prod">Products & costs</button><button data-t="logs">Logs</button>${d.isAdmin ? `<button data-t="audit">Audit trail</button>` : ""}</div>
+    <div class="tabs"><button data-t="conn" class="on">Connections</button><button data-t="sync">Data sync</button><button data-t="prod">Products & costs</button><button data-t="logs">Logs</button>${d.isAdmin ? `<button data-t="scan">Warehouse scanning</button><button data-t="audit">Audit trail</button>` : ""}</div>
     <div data-p="conn">
       <div class="grid g2">
       <div class="card"><h2>Amazon</h2>
@@ -2260,11 +2313,13 @@ PAGES.settings = async (el) => {
       <div class="card flush"><div class="card-h"><h2>System log</h2></div><div class="tbl-wrap" style="max-height:400px"><table class="t"><thead><tr><th>When</th><th>Area</th><th>Message</th></tr></thead><tbody>
         ${d.logs.map((l) => `<tr><td class="small nowrap">${dt(l.ts)}</td><td class="small">${esc(l.area)}</td><td class="small mono" style="white-space:pre-wrap">${esc(l.msg)}</td></tr>`).join("") || `<tr><td colspan="3" class="empty">Nothing logged</td></tr>`}</tbody></table></div></div>
     </div>
-    <div data-p="audit" class="hidden"><div class="card flush" id="aud"></div></div>`;
+    <div data-p="audit" class="hidden"><div class="card flush" id="aud"></div></div>
+    <div data-p="scan" class="hidden" id="scan-set"></div>`;
   $$(".tabs button").forEach((b) => b.onclick = async () => {
     $$(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
     $$("[data-p]").forEach((p) => p.classList.toggle("hidden", p.dataset.p !== b.dataset.t));
     if (b.dataset.t === "prod") drawProducts();
+    if (b.dataset.t === "scan") scanSettings($("#scan-set"));
     if (b.dataset.t === "audit") {
       const a = await GET("/audit");
       table($("#aud"), [{ k: "ts", l: "When", f: (r) => dt(r.ts) }, { k: "user", l: "User" }, { k: "action", l: "Action" }, { k: "detail", l: "Detail", f: (r) => `<span class="small mono">${esc(r.detail)}</span>` }], a, { sort: "ts" });
@@ -4047,5 +4102,7 @@ PAGES.records = async (el, params) => {
   load();
 };
 
+// shared with public/scan.js (Warehouse scanning)
+window.MM = { PAGES, state, GET, api, esc, toast, modal, confirmBox, fmtN, header, $, $$, loadBarcodes, boxLabelHtml };
 boot();
 })();

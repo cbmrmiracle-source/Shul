@@ -15,6 +15,7 @@ import { applyFifoAvgCost, financeRoutes, financeTick, invalidateFifo } from "./
 import { nySyncRun, startNySync } from "./nineyard_sync";
 import { adsRoutes, adsTick } from "./ads";
 import { maybeSendRecordEmail, recordRoutes } from "./records";
+import { scanEnabled, scanRoutes } from "./scan";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
 import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
@@ -417,7 +418,7 @@ export class Store extends DurableObject {
     if (path === "/api/logout" && method === "POST") {
       return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": this.cookie("", 0) } });
     }
-    if (path === "/api/me") return { id: me.id, email: me.email, name: me.name, role: me.role, sections: userSections(me) };
+    if (path === "/api/me") return { id: me.id, email: me.email, name: me.name, role: me.role, sections: userSections(me), features: { scan: scanEnabled(this) } };
     if (path === "/api/me/password" && method === "PUT") {
       const b = await body();
       const h = await hashPassword(b.current || "", me.salt);
@@ -430,7 +431,7 @@ export class Store extends DurableObject {
     if (me.role === "warehouse") {
       const okRead = /^\/api\/(products|inventory|inv-errors|ship\/|labels\/|inv\/|purch\/|send\/|overview)/.test(path);
       const okWrite = /^\/api\/ship\/(plans(\/\d+(\/items)?)?|parse|import|sync|fba\/[A-Z0-9]+)$/.test(path) || /^\/api\/ship\/plans\/\d+\/step$/.test(path)
-        || /^\/api\/inv\/(adjust|transfer|stock-import)$/.test(path) || /^\/api\/purch\/pos\/\d+\/(receive|attach)$/.test(path) || /^\/api\/ship\/deduct(\/preview|\/undo)?$/.test(path)
+        || /^\/api\/ship\/scan\/(box|learn|printed|undo)$/.test(path) || /^\/api\/inv\/(adjust|transfer|stock-import)$/.test(path) || /^\/api\/purch\/pos\/\d+\/(receive|attach)$/.test(path) || /^\/api\/ship\/deduct(\/preview|\/undo)?$/.test(path)
         || /^\/api\/send\/(items\/(\d+|bulk)|lists(\/\d+(\/(add|plan|duplicate))?)?|check|pack(\/import)?)$/.test(path);
       if (!write && !okRead) throw new HttpError(403, "Warehouse accounts can use Inventory and Shipping only.");
       if (write && !okWrite) throw new HttpError(403, "Warehouse accounts can't change this.");
@@ -849,7 +850,14 @@ export class Store extends DurableObject {
           if (b.shippingPrice !== undefined) p.data.shippingPrice = b.shippingPrice === "" || b.shippingPrice === null ? null : Number(b.shippingPrice);
           this.run(`UPDATE ship_plans SET data=?, updated_at=? WHERE id=?`, JSON.stringify(p.data), Date.now(), id);
         }
-        if (b.boxList) { const p = getPlan(this, id); p.data.boxList = b.boxList; this.run(`UPDATE ship_plans SET data=?, updated_at=? WHERE id=?`, JSON.stringify(p.data), Date.now(), id); }
+        if (b.boxList) {
+          const p = getPlan(this, id);
+          // the scanning tablet adds boxes too: don't let a page with an older copy wipe them out
+          if (b.boxRev !== undefined && Number(b.boxRev) !== (p.data.boxRev || 0)) throw new HttpError(409, "Boxes were changed on another device (Warehouse scanning). Reload this page — your last change wasn't saved.");
+          p.data.boxList = b.boxList; p.data.boxRev = (p.data.boxRev || 0) + 1;
+          this.run(`UPDATE ship_plans SET data=?, updated_at=? WHERE id=?`, JSON.stringify(p.data), Date.now(), id);
+          return { ok: true, boxRev: p.data.boxRev };
+        }
         return { ok: true };
       }
       if (!sub && method === "DELETE") {
@@ -979,6 +987,8 @@ export class Store extends DurableObject {
     if (inv !== undefined) return inv;
     const snd = await sendRoutes(this, request, path, method, q, body, who, me.role);
     if (snd !== undefined) return snd;
+    const scn = await scanRoutes(this, path, method, q, body, who, me.role);
+    if (scn !== undefined) return scn;
     const rec = await recordRoutes(this, path, method, q, body, who);
     if (rec !== undefined) return rec;
     const adr = await adsRoutes(this, request, url, path, method, body, who, me.role);
