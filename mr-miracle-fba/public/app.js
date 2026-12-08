@@ -2026,7 +2026,7 @@ async function shipPlanPage(el, id) {
             <div>SHIP TO:<br><b class="big">${esc(s.warehouse || to.name || "")}</b><br>${esc(to.addressLine1 || "")}${to.addressLine2 ? " " + esc(to.addressLine2) : ""}<br>${esc(to.city || "")} ${esc(to.stateOrProvinceCode || "")} ${esc(to.postalCode || "")}</div></div>
           <div class="bar"><span>${esc(s.name || p.name)}</span></div>
           <div class="c" style="font:bold 10px 'Courier New',monospace;margin-top:4px">Purchase Order / Shipment ID</div>
-          <div class="c">${code128Svg(l.boxId, 1 / 90, six ? 0.5 : 0.55)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
+          <div class="c">${code128Svg(l.boxId, 0.0125, 0.8, 12)}</div><div class="c" style="font:bold ${six ? 11 : 13}px Arial">${esc(l.boxId)}</div>
           <div class="ct">${esc(l.contents)}${l.mixed.length ? `<br>${l.mixed.map(esc).join(" · ")}` : ""}</div></div>`;
           if (!six) return labels.map(one).join("");
           const cells = [...Array(sheet.start - 1).fill(null), ...labels];
