@@ -1890,17 +1890,43 @@ async function shipPlanPage(el, id) {
         <label class="f">Height (in)<input type="number" step="0.1" id="ab-h" value="${sp.height ?? ""}"></label></div>
         <p class="small" id="ab-sum"></p>
         <div class="foot"><button data-close>Cancel</button><button id="ab-ok">Add boxes</button><button class="primary" id="ab-pr" title="Add the boxes and open just their labels to print">Add boxes &amp; print</button></div>`);
-      const sum = () => { const u = +$("#ab-u", m.el).value, n = +$("#ab-n", m.el).value; $("#ab-sum", m.el).innerHTML = `${n} box${n === 1 ? "" : "es"} × ${u} = <b>${fmtN(u * n)}</b> units${u * n > left ? ` <span class="bad">(${fmtN(u * n - left)} more than left)</span>` : ` · ${fmtN(left - u * n)} left after`}`; };
+      // boxes actually made: full boxes, and if the units run out, a short last box (like 9Yard)
+      const plan = (u, n) => {
+        if (u * n <= left) return { qtys: Array(n).fill(u), short: 0 };
+        const full = Math.floor(left / u), rest = left - full * u;
+        return { qtys: [...Array(full).fill(u), ...(rest ? [rest] : [])], short: rest, full };
+      };
+      const sum = () => {
+        const u = Math.round(+$("#ab-u", m.el).value), n = Math.round(+$("#ab-n", m.el).value);
+        if (!(u > 0 && n > 0)) { $("#ab-sum", m.el).innerHTML = ""; return; }
+        const P = plan(u, n);
+        $("#ab-sum", m.el).innerHTML = u * n <= left
+          ? `${n} box${n === 1 ? "" : "es"} × ${u} = <b>${fmtN(u * n)}</b> units · ${fmtN(left - u * n)} left after`
+          : `<span class="bad">Only ${fmtN(left)} units left.</span> That makes <b>${P.qtys.length}</b> box${P.qtys.length === 1 ? "" : "es"}: ${P.full} × ${u}${P.short ? ` + <b>last box with only ${fmtN(P.short)}</b>` : ""}.`;
+      };
       $("#ab-u", m.el).oninput = sum; $("#ab-n", m.el).oninput = sum; sum();
       const add = (andPrint) => {
         const u = Math.round(+$("#ab-u", m.el).value), n = Math.round(+$("#ab-n", m.el).value);
         if (!(u > 0 && n > 0)) return toast("Enter units per box and number of boxes.", true);
-        if (u * n > left) return toast(`That's ${u * n - left} more than the units left.`, true);
         const dims = { weight: num($("#ab-w", m.el).value), length: num($("#ab-l", m.el).value), width: num($("#ab-wd", m.el).value), height: num($("#ab-h", m.el).value) };
-        const L = boxList[s.shipmentId], first = L.length;
-        for (let k = 0; k < n; k++) L.push({ items: [{ msku, qty: u }], ...dims });
-        m.close(); changed();
-        if (andPrint) printLabels(s, Array.from({ length: n }, (_, k) => first + k)); // opens the labels of just these boxes
+        const make = (qtys) => {
+          if (!qtys.length) return toast("No boxes to create.", true);
+          const L = boxList[s.shipmentId], first = L.length;
+          for (const q of qtys) L.push({ items: [{ msku, qty: q }], ...dims });
+          m.close(); changed();
+          if (andPrint) printLabels(s, qtys.map((_, k) => first + k)); // opens the labels of just these boxes
+        };
+        const P = plan(u, n);
+        if (u * n <= left) return make(P.qtys);
+        // more than is left: warn and let the user decide about the short last box
+        const fullQ = P.qtys.slice(0, P.full);
+        const w = modal(`<h2>Not enough units for ${n} full boxes</h2>
+          <p>Only <b>${fmtN(left)}</b> units are left to box. ${P.full} box${P.full === 1 ? "" : "es"} of ${u}${P.short ? `, and the <b>last box will only have ${fmtN(P.short)}</b>` : ""}.</p>
+          <div class="foot"><button data-close>Cancel</button>
+            ${P.short && P.full ? `<button id="pb-full">Only the ${P.full} full box${P.full === 1 ? "" : "es"}</button>` : ""}
+            <button class="primary" id="pb-all">Create ${P.qtys.length} box${P.qtys.length === 1 ? "" : "es"}${P.short ? ` (last with ${fmtN(P.short)})` : ""}${andPrint ? " & print" : ""}</button></div>`);
+        $("#pb-all", w.el).onclick = () => { w.close(); make(P.qtys); };
+        if ($("#pb-full", w.el)) $("#pb-full", w.el).onclick = () => { w.close(); make(fullQ); };
       };
       $("#ab-ok", m.el).onclick = () => add(false);
       $("#ab-pr", m.el).onclick = () => add(true);
