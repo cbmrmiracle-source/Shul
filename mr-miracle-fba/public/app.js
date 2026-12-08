@@ -1783,8 +1783,8 @@ async function shipPlanPage(el, id) {
     const sel = new Set();            // selected box indexes (current shipment)
     let fmt = (() => { try { const f = localStorage.getItem("mm-labelfmt"); return f === "4x6" ? "4x6" : "6up"; } catch { return "6up"; } })();
     // 6-per-page sheet geometry (inches); defaults: 4" wide × 3.75" tall labels, 2 across × 3 down
-    const SHEET0 = { w: 4, h: 3.75, top: 0, left: 0.25, gapX: 0, gapY: 0, start: 1 };
-    let sheet = (() => { try { return { ...SHEET0, ...JSON.parse(localStorage.getItem("mm-sheet") || "{}"), start: 1 }; } catch { return { ...SHEET0 }; } })();
+    const SHEET0 = { w: 4, h: 3.333, top: 0.5, left: 0.156, gapX: 0.188, gapY: 0, start: 1 }; // Avery 94215 / 5164
+    let sheet = (() => { try { return { ...SHEET0, ...JSON.parse(localStorage.getItem("mm-sheet-v2") || "{}"), start: 1 }; } catch { return { ...SHEET0 }; } })();
     const asinOf = (s, msku) => (s.items || []).find((x) => x.msku === msku)?.asin || itemInfo[msku]?.asin || itemInfo[msku]?.cur_asin || msku;
     const fnskuOf = (s, msku) => (s.items || []).find((x) => x.msku === msku)?.fnsku || itemInfo[msku]?.fnsku || itemInfo[msku]?.cur_fnsku || "";
     const boxedOf = (s, msku) => boxList[s.shipmentId].reduce((a, b) => a + (b.items.find((x) => x.msku === msku)?.qty || 0), 0);
@@ -1986,12 +1986,12 @@ async function shipPlanPage(el, id) {
       const F = [["w", "Label width (in)"], ["h", "Label height (in)"], ["top", "Top margin (in)"], ["left", "Left margin (in)"], ["gapX", "Gap between columns (in)"], ["gapY", "Gap between rows (in)"], ["start", "Start at label # (1–6, to reuse a part-used sheet)"]];
       const m = modal(`<h2>6-per-page label sheet</h2><p class="small muted">2 labels across × 3 down on US Letter. Match these to your label sheets. A Letter page is 8.5 × 11 in, so 3 rows × height + gaps + top margin must fit in 11 in${sheet.h * 3 + sheet.gapY * 2 + sheet.top > 11 ? ` — <b class="bad">your current settings need ${(sheet.h * 3 + sheet.gapY * 2 + sheet.top).toFixed(2)} in</b>` : ""}.</p>
         <div class="form-grid">${F.map(([k, l]) => `<label class="f">${l}<input type="number" step="0.01" data-sh="${k}" value="${sheet[k]}"></label>`).join("")}</div>
-        <div class="foot"><button id="sh-reset">Reset</button><button data-close>Cancel</button><button class="primary" id="sh-ok">Save</button></div>`);
+        <div class="foot"><button id="sh-reset">Reset to Avery 94215</button><button data-close>Cancel</button><button class="primary" id="sh-ok">Save</button></div>`);
       $("#sh-reset", m.el).onclick = () => { $$("[data-sh]", m.el).forEach((i) => { i.value = SHEET0[i.dataset.sh]; }); };
       $("#sh-ok", m.el).onclick = () => {
         $$("[data-sh]", m.el).forEach((i) => { sheet[i.dataset.sh] = Number(i.value) || 0; });
         sheet.start = Math.min(6, Math.max(1, Math.round(sheet.start || 1)));
-        try { const { start, ...keep } = sheet; localStorage.setItem("mm-sheet", JSON.stringify(keep)); } catch {}
+        try { const { start, ...keep } = sheet; localStorage.setItem("mm-sheet-v2", JSON.stringify(keep)); } catch {}
         m.close(); draw();
       };
     };
