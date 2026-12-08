@@ -857,6 +857,7 @@ export class Store extends DurableObject {
         if (p.inbound_plan_id && !["cancelled", "draft"].includes(p.status)) throw new HttpError(400, "Cancel the plan in Amazon first.");
         this.run(`DELETE FROM ship_items WHERE plan_id=?`, id);
         this.run(`DELETE FROM ship_plans WHERE id=?`, id);
+        this.run(`UPDATE send_items SET plan_id=NULL WHERE plan_id=?`, id); // its send-list lines can go into a new shipment
         return { ok: true };
       }
       if (sub === "prep" && method === "GET") {

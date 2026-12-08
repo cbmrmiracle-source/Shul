@@ -29,6 +29,11 @@ function packMap(S: Store) {
   return new Map<string, any>(S.all(`SELECT * FROM asin_pack`).map((r) => [r.asin, r]));
 }
 
+/** Lines whose shipment draft was deleted or cancelled become free to ship again. */
+export function releaseDeadPlans(S: Store) {
+  S.run(`UPDATE send_items SET plan_id=NULL WHERE plan_id IS NOT NULL AND (plan_id NOT IN (SELECT id FROM ship_plans) OR plan_id IN (SELECT id FROM ship_plans WHERE status='cancelled'))`);
+}
+
 /** Enriched lines of a list (or of every open list). */
 export function listItems(S: Store, listId: number | null) {
   const items = S.all(`SELECT i.*, l.name list_name FROM send_items i JOIN send_lists l ON l.id=i.list_id
@@ -176,6 +181,7 @@ export async function sendRoutes(S: Store, request: Request, path: string, metho
     const list = S.one(`SELECT * FROM send_lists WHERE id=?`, id);
     need(list, "List not found.");
     if (!sub && method === "GET") {
+      releaseDeadPlans(S);
       let items = listItems(S, id);
       if (list.status === "open" && applyAutoStatus(S, items, "auto")) items = listItems(S, id);
       const set = sendSettings(S);
@@ -210,6 +216,7 @@ export async function sendRoutes(S: Store, request: Request, path: string, metho
       const name = String(b.name || "").trim() || new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric", timeZone: S.tz() });
       S.run(`INSERT INTO send_lists (name, created_at, created_by, status, note) VALUES (?,?,?,'open',?)`, name, Date.now(), who, `Copied from ${list.name}`);
       const nid = S.one(`SELECT MAX(id) id FROM send_lists`).id;
+      releaseDeadPlans(S);
       const src = S.all(`SELECT * FROM send_items WHERE list_id=? ${b.all ? "" : "AND plan_id IS NULL"} ORDER BY COALESCE(sort, id)`, id);
       let k = 0;
       for (const it of src) S.run(`INSERT INTO send_items (list_id, sku, qty, style, status, status_manual, note, priority, sort, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
@@ -221,6 +228,7 @@ export async function sendRoutes(S: Store, request: Request, path: string, metho
       const b = await body();
       const ids: number[] = (b.itemIds || []).map(Number);
       need(ids.length, "Tick the lines to ship first.");
+      releaseDeadPlans(S);
       const rows = S.all(`SELECT * FROM send_items WHERE list_id=? AND id IN (${ids.map(() => "?").join(",")})`, id, ...ids);
       need(rows.length, "No lines found.");
       const done = rows.filter((r) => r.plan_id);
