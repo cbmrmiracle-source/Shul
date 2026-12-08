@@ -1814,7 +1814,7 @@ async function shipPlanPage(el, id) {
               return `<div class="bx-item"><div class="prod-cell">${thumb(info.image, 44)}<div class="meta"><div class="ttl" style="max-width:260px;color:var(--text)">${esc(info.title || it.msku)}</div>
                 <div class="small"><span class="badge">${esc(it.msku)}</span> <span class="badge mono">${esc(fnskuOf(s, it.msku))}</span>${info.units_per_box ? ` <span class="badge info">${info.units_per_box}/box</span>` : ""}</div></div></div>
                 <div class="row" style="gap:6px;margin-top:6px"><b class="${left === 0 ? "good" : left < 0 ? "bad" : ""}">${fmtN(boxed)} / ${fmtN(it.quantity)}</b>
-                  ${left > 0 ? `<button class="sm primary" data-addbox="${esc(it.msku)}">+ Boxes</button><button class="sm" data-addall="${esc(it.msku)}">All ${fmtN(left)} in 1 box</button>` : left < 0 ? `<span class="small bad">${-left} too many</span>` : `<span class="small good">✓ boxed</span>`}
+                  ${left > 0 ? `<button class="sm primary" data-addbox="${esc(it.msku)}">+ Boxes</button>` : left < 0 ? `<span class="small bad">${-left} too many</span>` : `<span class="small good">✓ boxed</span>`}
                   <button class="sm" data-fn="${esc(it.msku)}" title="FNSKU unit labels">🏷 ${fmtN(it.quantity)}</button></div></div>`;
             }).join("")}</div></div>
           <div class="card flush"><div class="card-h" style="padding:12px 14px 0"><h2>Boxes (${L.length})</h2>
@@ -1838,7 +1838,6 @@ async function shipPlanPage(el, id) {
       // ---- events ----
       $$("[data-tab]").forEach((b) => b.onclick = () => { cur = Number(b.dataset.tab); sel.clear(); draw(); });
       $$("[data-addbox]").forEach((b) => b.onclick = () => addBoxesDialog(s, b.dataset.addbox));
-      $$("[data-addall]").forEach((b) => b.onclick = () => { const m = b.dataset.addall; L.push({ items: [{ msku: m, qty: (s.items.find((x) => x.msku === m).quantity) - boxedOf(s, m) }], ...specDims(m) }); changed(); });
       $$("[data-fn]").forEach((b) => b.onclick = () => window.open(`/api/ship/plans/${id}/unit-labels?sku=${encodeURIComponent(b.dataset.fn)}&type=letter`, "_blank"));
       $("#caseall").onclick = () => {
         let n = 0;
