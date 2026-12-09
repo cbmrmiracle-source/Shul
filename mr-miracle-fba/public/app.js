@@ -46,6 +46,19 @@ async function api(method, path, body, raw = false) {
   return j;
 }
 const GET = (p) => api("GET", p);
+// an id chip (ASIN / SKU / FNSKU) with a copy button that shows on hover
+const COPY_ICON = `<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M11 3.5V3a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 2 3v6.5A1.5 1.5 0 0 0 3.5 11H4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+const copyChip = (text, cls = "", title = "") => text ? `<span class="badge cpchip ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}<button type="button" class="cpb" data-copy="${esc(text)}" title="Copy ${esc(text)}">${COPY_ICON}</button></span>` : "";
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("[data-copy]");
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const t = b.dataset.copy;
+  try { await navigator.clipboard.writeText(t); }
+  catch { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch {} ta.remove(); }
+  b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 900);
+  toast(`Copied ${t}`);
+}, true);
 const qs = (o) => "?" + new URLSearchParams(Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ""))).toString();
 
 function thumb(src, size = 38) {
@@ -1936,7 +1949,7 @@ async function shipPlanPage(el, id) {
             <div class="bx-items">${(s.items || []).map((it) => {
               const info = itemInfo[it.msku] || {}, boxed = boxedOf(s, it.msku), left = it.quantity - boxed;
               return `<div class="bx-item"><div class="prod-cell">${thumb(info.image, 44)}<div class="meta"><div class="ttl" style="max-width:260px;color:var(--text)">${esc(info.title || it.msku)}</div>
-                <div class="small"><span class="badge">${esc(it.msku)}</span> <span class="badge mono">${esc(fnskuOf(s, it.msku))}</span>${info.units_per_box ? ` <span class="badge info">${info.units_per_box}/box</span>` : ""}</div></div></div>
+                <div class="small">${copyChip(it.msku, "", "SKU")} ${copyChip(asinOf(s, it.msku) !== it.msku ? asinOf(s, it.msku) : "", "mono", "ASIN")} ${copyChip(fnskuOf(s, it.msku), "mono", "FNSKU")}${info.units_per_box ? ` <span class="badge info">${info.units_per_box}/box</span>` : ""}</div></div></div>
                 <div class="row" style="gap:6px;margin-top:6px"><b class="${left === 0 ? "good" : left < 0 ? "bad" : ""}">${fmtN(boxed)} / ${fmtN(it.quantity)}</b>
                   ${left > 0 ? `<button class="sm primary" data-addbox="${esc(it.msku)}">+ Boxes</button>` : left < 0 ? `<span class="small bad">${-left} too many</span>` : `<span class="small good">✓ boxed</span>`}
                   <button class="sm" data-fn="${esc(it.msku)}" title="FNSKU unit labels">🏷 ${fmtN(it.quantity)}</button>

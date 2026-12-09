@@ -433,3 +433,11 @@ button.sc-size:hover, button.sc-size:active { border-color: var(--brand-2); back
 
 .bx-search { display: flex; gap: 10px; align-items: center; padding: 10px 14px 0; }
 .bx-search input { flex: 1; max-width: 420px; }
+
+/* id chips with a hover copy button */
+.cpchip { display: inline-flex; align-items: center; gap: 3px; }
+.cpchip .cpb { border: 0; background: transparent; padding: 0 1px; margin: 0; min-height: 0; line-height: 0; color: var(--muted); cursor: pointer; opacity: 0; transition: opacity .12s; }
+.cpchip:hover .cpb, .cpchip .cpb:focus { opacity: 1; }
+.cpchip .cpb:hover { color: var(--brand-2); }
+.cpchip .cpb.done { color: var(--good); opacity: 1; }
+@media (hover: none) { .cpchip .cpb { opacity: .7; } }
