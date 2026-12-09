@@ -1841,7 +1841,38 @@ async function shipPlanPage(el, id) {
     const asinOf = (s, msku) => (s.items || []).find((x) => x.msku === msku)?.asin || itemInfo[msku]?.asin || itemInfo[msku]?.cur_asin || msku;
     const fnskuOf = (s, msku) => (s.items || []).find((x) => x.msku === msku)?.fnsku || itemInfo[msku]?.fnsku || itemInfo[msku]?.cur_fnsku || "";
     const boxedOf = (s, msku) => boxList[s.shipmentId].reduce((a, b) => a + (b.items.find((x) => x.msku === msku)?.qty || 0), 0);
-    const save = debounce(async () => { try { const r = await api("PUT", `/ship/plans/${id}`, { boxList, boxRev: d.boxRev || 0 }); if (r && r.boxRev !== undefined) d.boxRev = r.boxRev; } catch (e) { toast("Not saved: " + e.message, true); } }, 600);
+    // saving: each save carries the box-list version it started from; if another screen saved in between, the
+    // server refuses and this screen reloads the latest boxes (so an older copy can never wipe newer boxes)
+    let saveT = null;
+    const pushBoxes = async () => {
+      try { const r = await api("PUT", `/ship/plans/${id}`, { boxList, boxRev: d.boxRev || 0 }); if (r && r.boxRev !== undefined) d.boxRev = r.boxRev; return true; }
+      catch (e) {
+        if (/another screen|another device/i.test(e.message)) { await pullBoxes(true); toast("These boxes were changed on another screen. The latest boxes are shown now — please redo your last change.", true); }
+        else toast("Not saved: " + e.message, true);
+        return false;
+      }
+    };
+    const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; pushBoxes(); }, 600); };
+    const saveNow = () => { clearTimeout(saveT); saveT = null; return pushBoxes(); };
+    // fetch the latest boxes (after a refused save, and every 20 s / when the tab comes back, if another screen changed them)
+    const pullBoxes = async (force) => {
+      if (saveT && !force) return false;
+      const fresh = await GET(`/ship/plans/${id}`).catch(() => null);
+      if (!fresh) return false;
+      if (!force && (fresh.data.boxRev || 0) === (d.boxRev || 0)) return false;
+      const fb = fresh.data.boxList || {};
+      for (const sh of shipments) { const L = boxList[sh.shipmentId]; L.length = 0; L.push(...(fb[sh.shipmentId] || [])); }
+      d.boxRev = fresh.data.boxRev || 0; sel.clear(); draw(); drawSummary();
+      return true;
+    };
+    const busyHere = () => document.querySelector(".modal-bg") || (document.activeElement && box.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
+    const syncTimer = setInterval(async () => {
+      if (!box.isConnected) { clearInterval(syncTimer); document.removeEventListener("visibilitychange", onVis); return; }
+      if (document.hidden || saveT || busyHere()) return;
+      if (await pullBoxes(false)) toast("Boxes updated from another screen.");
+    }, 20000);
+    const onVis = () => { if (!document.hidden && box.isConnected && !saveT && !busyHere()) pullBoxes(false).then((ch) => ch && toast("Boxes updated from another screen.")); };
+    document.addEventListener("visibilitychange", onVis);
     const changed = () => { save(); draw(); drawSummary(); };
     const lastDims = () => { const L = boxList[shipments[cur].shipmentId]; const b = [...L].reverse().find((x) => x.length); return b ? { length: b.length, width: b.width, height: b.height, weight: b.weight } : {}; };
 
@@ -1986,7 +2017,8 @@ async function shipPlanPage(el, id) {
           const L = boxList[s.shipmentId], first = L.length;
           for (const q of qtys) L.push({ items: [{ msku, qty: q }], ...dims });
           m.close(); changed();
-          if (andPrint) printLabels(s, qtys.map((_, k) => first + k)); // opens the labels of just these boxes
+          // opens the labels of just these boxes — only once they are saved
+          if (andPrint) { const w = window.open("", "_blank"); saveNow().then((ok) => { if (ok) printLabels(s, qtys.map((_, k) => first + k), w); else if (w) w.close(); }); }
         };
         const P = plan(u, n);
         if (u * n <= left) return make(P.qtys);
@@ -2068,12 +2100,17 @@ async function shipPlanPage(el, id) {
       };
     };
 
-    const printLabels = async (s, idxs) => {
+    const printLabels = async (s, idxs, preW) => {
       const L = boxList[s.shipmentId];
-      if (!idxs.length) return;
-      if (!s.confirmationId) return toast("This shipment has no Amazon shipment ID yet — press Refresh.", true);
+      if (!idxs.length) { if (preW) preW.close(); return; }
+      // never print from an out-of-date screen: save what's pending, or check nobody else changed the boxes
+      if (!preW) {
+        if (saveT) { if (!(await saveNow())) return; }
+        else if (await pullBoxes(false)) return toast("The boxes were changed on another screen — the latest boxes are shown now. Check them and print again.", true);
+      }
+      if (!s.confirmationId) { if (preW) preW.close(); return toast("This shipment has no Amazon shipment ID yet — press Refresh.", true); }
       const empty = idxs.filter((i) => !L[i].items.length);
-      if (empty.length) return toast(`Box ${empty.map((i) => i + 1).join(", ")} is empty.`, true);
+      if (empty.length) { if (preW) preW.close(); return toast(`Box ${empty.map((i) => i + 1).join(", ")} is empty.`, true); }
       const from = p.address || {}, to = s.destAddress || {};
       const labels = idxs.map((i) => {
         const b = L[i], n = i + 1;
@@ -2083,7 +2120,7 @@ async function shipPlanPage(el, id) {
           : `Mixed SKUs (${b.items.length}) - ${b.items.reduce((a, x) => a + x.qty, 0)} units`;
         return { n, of: L.length, twoD, boxId: `${s.confirmationId}U${String(n).padStart(6, "0")}`, contents, mixed: b.items.length > 1 ? b.items.map((x) => `${asinOf(s, x.msku)} [${fnskuOf(s, x.msku)}] × ${x.qty}`) : [] };
       });
-      const w = window.open("", "_blank");
+      const w = preW || window.open("", "_blank");
       if (!w) return toast("Allow pop-ups for this site to print labels.", true);
       w.document.write("<p style='font:14px Arial;padding:20px'>Preparing labels…</p>");
       let bw;

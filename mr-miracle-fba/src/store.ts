@@ -853,9 +853,15 @@ export class Store extends DurableObject {
         if (b.boxList) {
           const p = getPlan(this, id);
           // the scanning tablet adds boxes too: don't let a page with an older copy wipe them out
-          if (b.boxRev !== undefined && Number(b.boxRev) !== (p.data.boxRev || 0)) throw new HttpError(409, "Boxes were changed on another device (Warehouse scanning). Reload this page — your last change wasn't saved.");
+          // every screen sends the version of the box list it started from; an older copy (another screen saved since,
+          // or a page still running the old code that sends no version) is refused instead of wiping newer boxes
+          if (Number(b.boxRev ?? -1) !== (p.data.boxRev || 0) && !(b.boxRev === undefined && !p.data.boxRev))
+            throw new HttpError(409, "These boxes were changed on another screen.");
+          const before = Object.values(p.data.boxList || {}).reduce((a: number, l: any) => a + (l?.length || 0), 0);
           p.data.boxList = b.boxList; p.data.boxRev = (p.data.boxRev || 0) + 1;
           this.run(`UPDATE ship_plans SET data=?, updated_at=? WHERE id=?`, JSON.stringify(p.data), Date.now(), id);
+          const after = Object.values(p.data.boxList || {}).reduce((a: number, l: any) => a + (l?.length || 0), 0);
+          if (after !== before) this.audit(who, "ship.boxes", { plan: id, boxes: `${before} → ${after}`, rev: p.data.boxRev });
           return { ok: true, boxRev: p.data.boxRev };
         }
         return { ok: true };
