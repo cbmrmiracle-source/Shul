@@ -1327,6 +1327,57 @@ function code128Svg(text, X = 1 / 90, heightIn = 0.55, quiet = 10) {
   const total = +(x + q).toFixed(3);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${H}" width="${total}pt" height="${H}pt" style="width:${total}pt;height:${H}pt;background:#fff"><path fill="#000" d="${d}"/></svg>`;
 }
+// FNSKU unit labels (like 9Yard's): 30 per page (Avery 5160, 2⅝ × 1 in) or one per thermal label.
+// Each product starts on a new page; every label shows "FNSKU - NEW", n/N, the barcode and the title.
+function unitLabelHtml({ items, fmt = "30" }) {
+  const thermal = fmt === "thermal";
+  const one = (it, n) => `<div class="ul"><div class="ut"><b>${esc(it.fnsku)} - ${esc(it.condition || "NEW")}</b><span>${n}/${it.qty}</span></div>
+    <div class="ub">${code128Svg(it.fnsku, thermal ? 1 / 84 : 1 / 80, thermal ? 0.42 : 0.3, 8)}</div><div class="un">${esc((it.title || "").slice(0, 90))}</div></div>`;
+  let body = "";
+  for (const it of items) {
+    const labels = Array.from({ length: it.qty }, (_, k) => one(it, k + 1));
+    if (thermal) body += labels.join("");
+    else for (let i = 0; i < labels.length; i += 30) body += `<div class="pg">${labels.slice(i, i + 30).join("")}</div>`;
+  }
+  const page = thermal
+    ? `@page{size:2.25in 1.25in;margin:0}.ul{width:2.25in;height:1.25in;padding:.06in .1in;page-break-after:always}.ut{font-size:9px}.un{font-size:8px}`
+    : `@page{size:8.5in 11in;margin:0}.pg{width:8.5in;height:11in;box-sizing:border-box;padding:.5in 0 0 .1875in;display:grid;grid-template-columns:repeat(3,2.625in);grid-auto-rows:1in;column-gap:.125in;page-break-after:always;overflow:hidden}
+       .ul{width:2.625in;height:1in;padding:.08in .14in}.ut{font-size:8px}.un{font-size:7px}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Unit labels</title><style>${page}
+    *{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:Arial,Helvetica,sans-serif}
+    .ul{box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column}
+    .ut{display:flex;justify-content:space-between;padding:0 .12in 0 .3in;line-height:1.15}.ut span{font-weight:normal}
+    .ub svg{display:block;margin:1px auto 0}.un{line-height:1.15;margin-top:2px;max-height:2.3em;overflow:hidden}
+    @media screen{body{background:#eee}.pg,.ul{background:#fff;margin:12px auto;outline:1px dashed #bbb}.pg .ul{margin:0;outline:1px dotted #ddd}}</style></head><body>${body}</body></html>`;
+}
+const unitLabelsDialog = (lines) => {
+  // lines: [{ sku, fnsku, title, qty }]
+  const L = lines.map((l) => ({ ...l, n: Math.max(0, Math.round(l.qty || 0)) }));
+  let fmtU = (() => { try { return localStorage.getItem("mm-unitfmt") || "30"; } catch { return "30"; } })();
+  const m = modal(`<h2>Print unit labels</h2><p class="small muted">FNSKU labels for each unit. Each product starts on a new page.</p>
+    <div class="tbl-wrap" style="max-height:50vh"><table class="t"><thead><tr><th>Product</th><th>FNSKU</th><th class="n">Labels</th></tr></thead><tbody>
+    ${L.map((l, i) => `<tr><td class="small"><div style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.title || l.sku)}</div><span class="faint mono">${esc(l.sku)}</span></td>
+      <td class="mono small">${l.fnsku ? esc(l.fnsku) : `<span class="bad">no FNSKU</span>`}</td><td class="n"><input class="w-num" type="number" min="0" data-un="${i}" value="${l.n}" ${l.fnsku ? "" : "disabled"}></td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="row" style="gap:12px;margin-top:10px;flex-wrap:wrap"><label class="f">Template<select id="un-f"><option value="30" ${fmtU === "30" ? "selected" : ""}>30 per page (Avery 5160, 2⅝ × 1 in)</option><option value="thermal" ${fmtU === "thermal" ? "selected" : ""}>Thermal 2¼ × 1¼ in</option></select></label><span class="small" id="un-sum"></span></div>
+    <div class="foot"><button data-close>Cancel</button><button class="primary" id="un-ok">Print</button></div>`, true);
+  const read = () => $$("[data-un]", m.el).forEach((i) => { L[+i.dataset.un].n = Math.max(0, Math.round(+i.value || 0)); });
+  const sum = () => { read(); const ok = L.filter((l) => l.fnsku && l.n > 0); const tot = ok.reduce((a, l) => a + l.n, 0);
+    $("#un-sum", m.el).innerHTML = `<b>${fmtN(tot)}</b> labels${$("#un-f", m.el).value === "30" ? ` · ${ok.reduce((a, l) => a + Math.ceil(l.n / 30), 0)} pages` : ""}`; };
+  $$("[data-un]", m.el).forEach((i) => i.oninput = sum); $("#un-f", m.el).onchange = sum; sum();
+  $("#un-ok", m.el).onclick = () => {
+    read(); const items = L.filter((l) => l.fnsku && l.n > 0).map((l) => ({ fnsku: l.fnsku, title: l.title, qty: l.n }));
+    if (!items.length) return toast("Nothing to print — enter how many labels.", true);
+    const tot = items.reduce((a, l) => a + l.qty, 0);
+    if (tot > 5000) return toast("That's over 5,000 labels — print fewer at a time.", true);
+    fmtU = $("#un-f", m.el).value; try { localStorage.setItem("mm-unitfmt", fmtU); } catch {}
+    const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups for this site to print labels.", true);
+    m.close();
+    w.document.open(); w.document.write(unitLabelHtml({ items, fmt: fmtU })); w.document.close();
+    setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
+  };
+};
+
 // FBA pallet labels (like Amazon's): shipment ID as Code 128 + an upright PDF417, "Pallet #: n/N", several copies per pallet
 function palletLabelHtml(bw, { s, planName, from, to, pallets, perPallet = 4, six, sheet = {} }) {
   const cid = s.confirmationId;
@@ -3603,7 +3654,7 @@ async function sendListPage(el, id) {
         <b id="selcount"></b>
         <div class="row" style="gap:8px;flex-wrap:wrap">${canShip() ? `<select id="bulkst"><option value="">Set status…</option>${d.statuses.map((s) => `<option>${esc(s)}</option>`).join("")}<option value="auto">↺ Back to automatic</option></select>
           ${d.openLists.length ? `<select id="mv"><option value="">Copy to list…</option>${d.openLists.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join("")}</select>` : ""}
-          <button class="primary" id="mkplan">Create FBA shipment →</button>` : ""}<button id="selclear">Clear</button></div></div></div>
+          <button class="primary" id="mkplan">Create FBA shipment →</button>` : ""}<button id="unitlbl" title="Print FNSKU unit labels for the selected lines">🏷 Unit labels</button><button id="selclear">Clear</button></div></div></div>
       <div class="card flush"><div class="tbl-wrap tall send-wrap"><table class="t send-t d-${density}"><thead><tr>
         <th><input type="checkbox" id="all"></th>${th("pallets", "Pallet", "n")}${th("asin", "ASIN")}${th("sku", "SKU")}${th("qty", "Qty", "n")}${th("cases", "Cases", "n", "Cases needed to pack the goods")}${th("style", "Style")}${th("status", "Status")}${th("notes", "Notes / FBA ID")}${th("priority", "Imp.", "n", "Order of importance")}${th("l30", "30 days", "n", "Units sold, last 30 days")}${th("products", "Products · stock")}<th></th></tr></thead><tbody>
       ${rows.map((i) => {
@@ -3650,6 +3701,7 @@ async function sendListPage(el, id) {
     $("#all").onchange = () => { rows.forEach((i) => $("#all").checked ? sel.add(i.id) : sel.delete(i.id)); draw(); };
     updSel();
     $("#selclear").onclick = () => { sel.clear(); draw(); };
+    $("#unitlbl").onclick = () => unitLabelsDialog(items.filter((i) => sel.has(i.id)).map((i) => ({ sku: i.sku, fnsku: i.fnsku, title: i.title, qty: i.qty })));
     if ($("#bulkst")) $("#bulkst").onchange = async () => { const v = $("#bulkst").value; if (!v) return; try { await api("POST", "/send/items/bulk", { ids: [...sel], status: v }); toast(`${sel.size} lines → ${v === "auto" ? "automatic" : v}`); await reload(); } catch (e) { toast(e.message, true); } };
     if ($("#mv")) $("#mv").onchange = async () => {
       const lid = Number($("#mv").value); if (!lid) return;
