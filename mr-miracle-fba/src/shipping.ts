@@ -90,6 +90,12 @@ export function getPlan(S: Store, id: number) {
 }
 
 function saveData(S: Store, id: number, data: any, status?: string) {
+  // Amazon steps hold a copy of the plan while they wait on Amazon (seconds). Boxes added meanwhile (Shipping page,
+  // scanning tablet) must never be lost, so the box list always comes from what's stored now, never from that copy.
+  try {
+    const cur = JSON.parse(S.one(`SELECT data FROM ship_plans WHERE id=?`, id)?.data || "{}");
+    for (const k of ["boxList", "boxRev", "scanWeights"]) { if (cur[k] !== undefined) data[k] = cur[k]; else delete data[k]; }
+  } catch { /* keep data as is */ }
   S.run(`UPDATE ship_plans SET data=?, updated_at=?${status ? ", status=?" : ""} WHERE id=?`,
     JSON.stringify(data), Date.now(), ...(status ? [status] : []), id);
 }
