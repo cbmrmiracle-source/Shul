@@ -10,9 +10,9 @@ const need = (c: any, m: string) => { if (!c) throw new InvError(m); };
 export const SCAN_DEFAULTS = {
   enabled: false,
   sizes: [
-    { name: "Size 62", length: 24, width: 20, height: 18 },
-    { name: "Size 58", length: 23, width: 18, height: 16 },
-    { name: "Half size", length: 20, width: 18, height: 12 },
+    { name: "62", length: 24, width: 20, height: 18 },
+    { name: "58", length: 23, width: 18, height: 16 },
+    { name: "Half", length: 20, width: 18, height: 12 },
   ],
   custom: { length: 5, width: 5, height: 5 },
   askWeight: true,        // ask for the box weight on "Close box" (Amazon needs it)
@@ -27,6 +27,8 @@ export type ScanCfg = typeof SCAN_DEFAULTS;
 export function scanCfg(S: Store): ScanCfg {
   const c = { ...SCAN_DEFAULTS, ...S.setting<any>("scan_cfg", {}) };
   if (!Array.isArray(c.sizes) || !c.sizes.length) c.sizes = SCAN_DEFAULTS.sizes;
+  const OLD: Record<string, string> = { "Size 62": "62", "Size 58": "58", "Half size": "Half" }; // short names
+  c.sizes = c.sizes.map((z: any) => (OLD[z.name] ? { ...z, name: OLD[z.name] } : z));
   return c;
 }
 export const scanEnabled = (S: Store) => !!scanCfg(S).enabled;

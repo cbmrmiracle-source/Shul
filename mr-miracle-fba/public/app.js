@@ -1829,6 +1829,8 @@ async function shipPlanPage(el, id) {
     }
     const boxList = d.boxList || {};
     d.boxList = boxList; // shared with the summary bar
+    const boxCfg = await GET("/ship/scan/config").catch(() => null); // box templates (Settings → Box templates)
+    let bxq = "";                     // box search (ASIN / SKU / FNSKU / box #)
     for (const s of shipments) boxList[s.shipmentId] = boxList[s.shipmentId] || [];
     let cur = 0;                      // shipment tab
     const sel = new Set();            // selected box indexes (current shipment)
@@ -1866,7 +1868,8 @@ async function shipPlanPage(el, id) {
                 <div class="small"><span class="badge">${esc(it.msku)}</span> <span class="badge mono">${esc(fnskuOf(s, it.msku))}</span>${info.units_per_box ? ` <span class="badge info">${info.units_per_box}/box</span>` : ""}</div></div></div>
                 <div class="row" style="gap:6px;margin-top:6px"><b class="${left === 0 ? "good" : left < 0 ? "bad" : ""}">${fmtN(boxed)} / ${fmtN(it.quantity)}</b>
                   ${left > 0 ? `<button class="sm primary" data-addbox="${esc(it.msku)}">+ Boxes</button>` : left < 0 ? `<span class="small bad">${-left} too many</span>` : `<span class="small good">✓ boxed</span>`}
-                  <button class="sm" data-fn="${esc(it.msku)}" title="FNSKU unit labels">🏷 ${fmtN(it.quantity)}</button></div></div>`;
+                  <button class="sm" data-fn="${esc(it.msku)}" title="FNSKU unit labels">🏷 ${fmtN(it.quantity)}</button>
+                  ${(() => { const nb = L.filter((b) => b.items.some((x) => x.msku === it.msku)).length; return nb ? `<button class="sm" data-plbl="${esc(it.msku)}" title="Print the box labels of all ${nb} boxes with this product">🖨 Box labels (${nb})</button>` : ""; })()}</div></div>`;
             }).join("")}</div></div>
           <div class="card flush"><div class="card-h" style="padding:12px 14px 0"><h2>Boxes (${L.length})</h2>
             <div class="row" style="gap:6px"><label class="chk small"><input type="checkbox" id="selall" ${L.length && sel.size === L.length ? "checked" : ""}> All</label>
@@ -1874,7 +1877,8 @@ async function shipPlanPage(el, id) {
               <button class="sm" id="psel" ${sel.size ? "" : "disabled"}>Print selected</button><button class="sm primary" id="pall" ${L.length ? "" : "disabled"}>Print all</button>
               <select id="fmt" class="sm" title="Label layout"><option value="6up" ${fmt === "6up" ? "selected" : ""}>6 per page (${sheet.w}×${sheet.h} in)</option><option value="4x6" ${fmt === "4x6" ? "selected" : ""}>4×6 thermal</option></select><button class="sm" id="sheetset" title="Label sheet size & position">⚙</button>
               <button class="sm" id="emptysel" ${sel.size ? "" : "disabled"}>Empty</button><button class="sm danger" id="delsel" ${sel.size ? "" : "disabled"}>Delete</button></div></div>
-            <div class="bx-boxes">${L.map((b, i) => `<div class="bx-box ${sel.has(i) ? "sel" : ""}">
+            <div class="bx-search"><input id="bxq" type="search" placeholder="Search boxes: ASIN, SKU, FNSKU or box #" value="${esc(bxq)}"><span class="small muted" id="bxq-n"></span></div>
+            <div class="bx-boxes">${L.map((b, i) => `<div class="bx-box ${sel.has(i) ? "sel" : ""}" data-hay="${esc([`box ${i + 1}`, `#${i + 1}`, ...b.items.flatMap((x) => [x.msku, asinOf(s, x.msku), fnskuOf(s, x.msku), itemInfo[x.msku]?.title || ""])].join(" ").toLowerCase())}">
                 <label class="chk"><input type="checkbox" data-sel="${i}" ${sel.has(i) ? "checked" : ""}></label>
                 <div style="min-width:0;flex:1"><div class="row" style="gap:6px"><b>Box ${i + 1}</b>${b.reprint ? `<span class="badge warn" title="Number or contents changed since printing">reprint</span>` : b.printed ? `<span class="badge good" title="Printed ${b.printed}×">printed</span>` : ""}${!b.items.length ? `<span class="badge bad">empty</span>` : ""}
                   <span class="small">${b.items.map((x) => `<span class="badge" title="${esc(x.msku)} · FNSKU ${esc(fnskuOf(s, x.msku))}">${esc(asinOf(s, x.msku))} × <b>${x.qty}</b></span>`).join(" ") || '<span class="faint">no contents — add from a product</span>'}</span></div>
@@ -1907,6 +1911,14 @@ async function shipPlanPage(el, id) {
       $$(".bxn").forEach((inp) => inp.onchange = () => { const v = inp.value === "" ? null : Number(inp.value); L[inp.dataset.b][inp.dataset.k] = v; save(); });
       $$("[data-edit]").forEach((b) => b.onclick = () => editContents(s, Number(b.dataset.edit)));
       $$("[data-print]").forEach((b) => b.onclick = () => printLabels(s, [Number(b.dataset.print)]));
+      $$("[data-plbl]").forEach((b) => b.onclick = () => printLabels(s, L.map((x, i) => (x.items.some((y) => y.msku === b.dataset.plbl) ? i : -1)).filter((i) => i >= 0)));
+      const filterBoxes = () => {
+        const terms = bxq.toLowerCase().split(/\s+/).filter(Boolean); let n = 0;
+        $$(".bx-box[data-hay]").forEach((r) => { const ok = terms.every((t) => r.dataset.hay.includes(t)); r.style.display = ok ? "" : "none"; if (ok) n++; });
+        $("#bxq-n").textContent = terms.length ? `${n} of ${L.length} boxes` : "";
+      };
+      $("#bxq").oninput = () => { bxq = $("#bxq").value; filterBoxes(); };
+      filterBoxes();
       $$("[data-empty]").forEach((b) => b.onclick = () => emptyBoxes(s, [Number(b.dataset.empty)]));
       $$("[data-del]").forEach((b) => b.onclick = () => deleteBoxes(s, [Number(b.dataset.del)]));
       $("#psel").onclick = () => printLabels(s, [...sel].sort((a, b) => a - b));
@@ -1932,7 +1944,10 @@ async function shipPlanPage(el, id) {
     const addBoxesDialog = (s, msku) => {
       const it = s.items.find((x) => x.msku === msku), left = it.quantity - boxedOf(s, msku), sp = specDims(msku);
       const upb0 = itemInfo[msku]?.units_per_box || left;
-      const m = modal(`<h2>Add boxes — ${esc(msku)}</h2><p class="small muted">${fmtN(left)} units left to box.</p><div class="form-grid">
+      const tpls = [...(boxCfg?.sizes || []), { name: "Custom", ...(boxCfg?.custom || { length: 5, width: 5, height: 5 }) }];
+      const m = modal(`<div class="row between" style="align-items:flex-start;gap:10px"><h2>Add boxes — ${esc(msku)}</h2>
+          <div class="row tpl-row" style="gap:6px">${tpls.map((z, i) => `<button class="sm" data-tpl="${i}" title="${z.length} × ${z.width} × ${z.height} in">${esc(z.name)}</button>`).join("")}</div></div>
+        <p class="small muted">${fmtN(left)} units left to box.</p><div class="form-grid">
         <label class="f">Units per box<input type="number" min="1" id="ab-u" value="${Math.min(upb0, left)}"></label>
         <label class="f">Number of boxes<input type="number" min="1" id="ab-n" value="${Math.max(1, Math.floor(left / Math.min(upb0, left)))}"></label>
         <label class="f">Weight per box (lb)<input type="number" step="0.1" id="ab-w" value="${sp.weight ?? ""}"></label>
@@ -1956,6 +1971,12 @@ async function shipPlanPage(el, id) {
           : `<span class="bad">Only ${fmtN(left)} units left.</span> That makes <b>${P.qtys.length}</b> box${P.qtys.length === 1 ? "" : "es"}: ${P.full} × ${u}${P.short ? ` + <b>last box with only ${fmtN(P.short)}</b>` : ""}.`;
       };
       $("#ab-u", m.el).oninput = sum; $("#ab-n", m.el).oninput = sum; sum();
+      $$("[data-tpl]", m.el).forEach((b) => b.onclick = () => {
+        const z = tpls[+b.dataset.tpl];
+        $("#ab-l", m.el).value = z.length; $("#ab-wd", m.el).value = z.width; $("#ab-h", m.el).value = z.height;
+        if (z.weight) $("#ab-w", m.el).value = z.weight;
+        $$("[data-tpl]", m.el).forEach((x) => x.classList.toggle("primary", x === b));
+      });
       const add = (andPrint) => {
         const u = Math.round(+$("#ab-u", m.el).value), n = Math.round(+$("#ab-n", m.el).value);
         if (!(u > 0 && n > 0)) return toast("Enter units per box and number of boxes.", true);
@@ -2211,6 +2232,30 @@ PAGES.images = async (el, params) => {
 };
 
 // ---------------- settings & sync ----------------
+// Admin → Settings → Box templates: the box sizes offered in "Add boxes" and in Warehouse scanning
+async function boxTplSettings(el) {
+  let c = await GET("/ship/scan/config");
+  const draw = () => {
+    el.innerHTML = `<div class="card" style="max-width:760px"><h2>Box templates</h2>
+      <p class="small muted">The box sizes shown as quick buttons in <b>Add boxes</b> (Shipping) and as the box choices in Warehouse scanning. Inches; Amazon allows up to 25 in a side. Weight is optional and pre-fills the box weight.</p>
+      <div class="tbl-wrap"><table class="t"><thead><tr><th>Name</th><th class="n">Length</th><th class="n">Width</th><th class="n">Height</th><th class="n">Weight (lb)</th><th></th></tr></thead><tbody>
+      ${c.sizes.map((z, i) => `<tr><td><input data-z="${i}" data-k="name" value="${esc(z.name)}" style="width:140px"></td>${["length", "width", "height", "weight"].map((k) => `<td class="n"><input class="w-num" type="number" step="0.1" data-z="${i}" data-k="${k}" value="${z[k] ?? ""}"></td>`).join("")}<td><button class="sm" data-zdel="${i}" title="Remove">×</button></td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="row" style="margin-top:8px"><button class="sm" id="bt-add">+ Add template</button></div>
+      <hr class="sep"><div class="small"><b>Custom</b> starts as <input class="w-num" type="number" id="bt-cl" value="${c.custom.length}"> × <input class="w-num" type="number" id="bt-cw" value="${c.custom.width}"> × <input class="w-num" type="number" id="bt-ch" value="${c.custom.height}"> in</div>
+      <div class="row" style="margin-top:14px"><button class="primary" id="bt-save">Save</button></div></div>`;
+    const read = () => $$("[data-z]", el).forEach((i) => { const z = c.sizes[+i.dataset.z]; z[i.dataset.k] = i.dataset.k === "name" ? i.value : (i.value === "" ? null : Number(i.value)); });
+    $$("[data-zdel]", el).forEach((b) => b.onclick = () => { read(); c.sizes.splice(+b.dataset.zdel, 1); draw(); });
+    $("#bt-add", el).onclick = () => { read(); c.sizes.push({ name: "", length: "", width: "", height: "" }); draw(); };
+    $("#bt-save", el).onclick = async () => {
+      read();
+      try { c = await api("PUT", "/ship/scan/config", { sizes: c.sizes.filter((z) => z.name), custom: { length: $("#bt-cl", el).value, width: $("#bt-cw", el).value, height: $("#bt-ch", el).value } }); toast("Box templates saved."); draw(); }
+      catch (e) { toast(e.message, true); }
+    };
+  };
+  draw();
+}
+
 // Admin → Settings → Warehouse scanning: turn the tablet packing mode on/off and set its box sizes
 async function scanSettings(el) {
   let c = await GET("/ship/scan/config");
@@ -2227,30 +2272,17 @@ async function scanSettings(el) {
       <div class="form-grid" style="margin-top:12px">
         <label class="f">Label<select id="ss-fmt"><option value="4x6" ${c.labelFormat !== "6up" ? "selected" : ""}>4×6 thermal</option><option value="6up" ${c.labelFormat === "6up" ? "selected" : ""}>6 per page (Avery 94215)</option></select></label>
         <label class="f">Default box weight (lb, optional)<input type="number" step="0.1" id="ss-dw" value="${c.defaultWeight ?? ""}"></label>
-      </div></div>
-      <div class="card"><h2>Box sizes</h2><p class="small muted">The buttons the packer sees. Inches; Amazon allows up to 25 in a side. Weight (optional) pre-fills the weight for that size.</p>
-        <div class="tbl-wrap"><table class="t"><thead><tr><th>Name</th><th class="n">L</th><th class="n">W</th><th class="n">H</th><th class="n">Weight</th><th></th></tr></thead><tbody>
-        ${c.sizes.map((z, i) => `<tr><td><input data-z="${i}" data-k="name" value="${esc(z.name)}" style="width:140px"></td>${["length", "width", "height", "weight"].map((k) => `<td class="n"><input class="w-num" type="number" step="0.1" data-z="${i}" data-k="${k}" value="${z[k] ?? ""}"></td>`).join("")}<td><button class="sm" data-zdel="${i}">×</button></td></tr>`).join("")}
-        </tbody></table></div>
-        <div class="row" style="margin-top:8px"><button class="sm" id="ss-add">+ Add size</button></div>
-        <hr class="sep"><div class="small"><b>Custom box</b> starts as <input class="w-num" type="number" id="ss-cl" value="${c.custom.length}"> × <input class="w-num" type="number" id="ss-cw" value="${c.custom.width}"> × <input class="w-num" type="number" id="ss-ch" value="${c.custom.height}"> in (the packer can change it)</div>
-      </div></div>
+      </div><p class="small muted" style="margin-top:10px">Box sizes: Settings → <b>Box templates</b>.</p></div>
       <div class="card"><h2>Tablet & thermal printer set-up</h2><ul class="small" style="margin:0;padding-left:18px;line-height:1.7">
         <li>Sign the tablet in with a <b>warehouse</b> account and open FBA → Warehouse scanning. Tap ⛶ for full screen.</li>
         <li>A USB / Bluetooth barcode scanner works as a keyboard: set it to send <b>Enter</b> after each scan (most do by default).</li>
         <li>Set the thermal printer's paper to <b>4 × 6 in</b>, margins none, scale 100%.</li>
         <li>Browsers always show the print dialog. To print with no dialog on a Windows tablet / Chromebook, start Chrome with <span class="mono">--kiosk-printing</span> and the thermal printer as the default printer.</li>
-      </ul></div>
+      </ul></div></div>
       <div class="row" style="margin-top:12px"><button class="primary" id="ss-save">Save</button></div>`;
-    const read = () => {
-      $$("[data-z]", el).forEach((i) => { const z = c.sizes[+i.dataset.z]; z[i.dataset.k] = i.dataset.k === "name" ? i.value : (i.value === "" ? null : Number(i.value)); });
-    };
-    $$("[data-zdel]", el).forEach((b) => b.onclick = () => { read(); c.sizes.splice(+b.dataset.zdel, 1); draw(); });
-    $("#ss-add", el).onclick = () => { read(); c.sizes.push({ name: "New size", length: 12, width: 12, height: 12 }); draw(); };
     $("#ss-save", el).onclick = async () => {
-      read();
       const body = { enabled: $("#ss-on", el).checked, askWeight: $("#ss-w", el).checked, autoPrint: $("#ss-p", el).checked, learnCodes: $("#ss-l", el).checked, overScan: $("#ss-o", el).checked,
-        labelFormat: $("#ss-fmt", el).value, defaultWeight: $("#ss-dw", el).value, sizes: c.sizes, custom: { length: $("#ss-cl", el).value, width: $("#ss-cw", el).value, height: $("#ss-ch", el).value } };
+        labelFormat: $("#ss-fmt", el).value, defaultWeight: $("#ss-dw", el).value };
       try { c = await api("PUT", "/ship/scan/config", body); state.me.features = { ...(state.me.features || {}), scan: c.enabled }; drawNav(); toast(c.enabled ? "Saved — Warehouse scanning is on (FBA menu)." : "Saved — Warehouse scanning is off."); draw(); }
       catch (e) { toast(e.message, true); }
     };
@@ -2266,7 +2298,7 @@ PAGES.settings = async (el) => {
     ["reprice", "Repricer", "every 15 min"], ["sellers", "Seller count check", "every 30 min"]];
   const st = (k) => sec[k] === "worker-secret" ? '<span class="badge good">set (Worker secret)</span>' : sec[k] ? '<span class="badge good">set</span>' : '<span class="badge">not set</span>';
   el.innerHTML = header("Settings & sync") + `
-    <div class="tabs"><button data-t="conn" class="on">Connections</button><button data-t="sync">Data sync</button><button data-t="prod">Products & costs</button><button data-t="logs">Logs</button>${d.isAdmin ? `<button data-t="scan">Warehouse scanning</button><button data-t="audit">Audit trail</button>` : ""}</div>
+    <div class="tabs"><button data-t="conn" class="on">Connections</button><button data-t="sync">Data sync</button><button data-t="prod">Products & costs</button><button data-t="logs">Logs</button>${d.isAdmin ? `<button data-t="boxes">Box templates</button><button data-t="scan">Warehouse scanning</button><button data-t="audit">Audit trail</button>` : ""}</div>
     <div data-p="conn">
       <div class="grid g2">
       <div class="card"><h2>Amazon</h2>
@@ -2314,12 +2346,14 @@ PAGES.settings = async (el) => {
         ${d.logs.map((l) => `<tr><td class="small nowrap">${dt(l.ts)}</td><td class="small">${esc(l.area)}</td><td class="small mono" style="white-space:pre-wrap">${esc(l.msg)}</td></tr>`).join("") || `<tr><td colspan="3" class="empty">Nothing logged</td></tr>`}</tbody></table></div></div>
     </div>
     <div data-p="audit" class="hidden"><div class="card flush" id="aud"></div></div>
-    <div data-p="scan" class="hidden" id="scan-set"></div>`;
+    <div data-p="scan" class="hidden" id="scan-set"></div>
+    <div data-p="boxes" class="hidden" id="box-set"></div>`;
   $$(".tabs button").forEach((b) => b.onclick = async () => {
     $$(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
     $$("[data-p]").forEach((p) => p.classList.toggle("hidden", p.dataset.p !== b.dataset.t));
     if (b.dataset.t === "prod") drawProducts();
     if (b.dataset.t === "scan") scanSettings($("#scan-set"));
+    if (b.dataset.t === "boxes") boxTplSettings($("#box-set"));
     if (b.dataset.t === "audit") {
       const a = await GET("/audit");
       table($("#aud"), [{ k: "ts", l: "When", f: (r) => dt(r.ts) }, { k: "user", l: "User" }, { k: "action", l: "Action" }, { k: "detail", l: "Detail", f: (r) => `<span class="small mono">${esc(r.detail)}</span>` }], a, { sort: "ts" });

@@ -90,7 +90,7 @@
           ${boxed >= units ? `<div class="sc-done">✓ Everything in this shipment is boxed. The office can now submit the box content on the Shipping page.</div>` : ""}
           <h2 class="sc-h">Select box size</h2>
           <div class="sc-sizes">
-            ${cfg.sizes.map((z, i) => `<button class="sc-size" data-size="${i}"><div class="sc-size-n">${esc(z.name)}</div><div class="sc-size-d">${z.length} × ${z.width} × ${z.height} in</div></button>`).join("")}
+            ${cfg.sizes.map((z, i) => `<button class="sc-size" data-size="${i}"><div class="sc-size-n">${/^\d+$/.test(z.name) ? `Size ${esc(z.name)}` : esc(z.name)}</div><div class="sc-size-d">${z.length} × ${z.width} × ${z.height} in</div></button>`).join("")}
             <div class="sc-size custom"><div class="sc-size-n">Custom</div>
               <div class="sc-dims"><input type="number" inputmode="decimal" id="cu-l" value="${c.length}"><span>×</span><input type="number" inputmode="decimal" id="cu-w" value="${c.width}"><span>×</span><input type="number" inputmode="decimal" id="cu-h" value="${c.height}"><span>in</span></div>
               <button class="sc-btn primary" id="cu-go">Start custom box</button></div>

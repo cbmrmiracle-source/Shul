@@ -430,3 +430,6 @@ button.sc-size:hover, button.sc-size:active { border-color: var(--brand-2); back
 .sc-size { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
 .sc-btn { display: inline-flex; align-items: center; justify-content: center; }
 .sc-dims { gap: 4px; } .sc-dims input { width: 52px; font-size: 18px; padding: 6px 2px; }
+
+.bx-search { display: flex; gap: 10px; align-items: center; padding: 10px 14px 0; }
+.bx-search input { flex: 1; max-width: 420px; }
