@@ -1314,6 +1314,45 @@ function code128Svg(text, X = 1 / 90, heightIn = 0.55, quiet = 10) {
   const total = +(x + q).toFixed(3);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${H}" width="${total}pt" height="${H}pt" style="width:${total}pt;height:${H}pt;background:#fff"><path fill="#000" d="${d}"/></svg>`;
 }
+// FBA pallet labels (like Amazon's): shipment ID as Code 128 + an upright PDF417, "Pallet #: n/N", several copies per pallet
+function palletLabelHtml(bw, { s, planName, from, to, pallets, perPallet = 4, six, sheet = {} }) {
+  const cid = s.confirmationId;
+  let p417 = "";
+  try {
+    let sv = bw.toSVG({ bcid: "pdf417", text: cid, columns: 2, rowmult: 3, paddingwidth: 1, paddingheight: 1, rotate: "R", scale: 1 });
+    const vb = (sv.match(/viewBox="([^"]+)"/) || [])[1]?.split(/\s+/).map(Number) || [0, 0, 30, 100];
+    const H = 1.6, x = H / vb[3], wIn = (vb[2] * x).toFixed(3);
+    sv = sv.replace(/<svg ([^>]*?)width="[^"]*"\s*height="[^"]*"/, "<svg $1").replace("<svg ", `<svg width="${wIn}in" height="${H}in" style="width:${wIn}in;height:${H}in" preserveAspectRatio="xMidYMid meet" `);
+    p417 = sv;
+  } catch (e) { p417 = `<p style="color:red">Barcode error: ${esc(e.message || e)}</p>`; }
+  const c128 = code128Svg(cid, 1 / 90, six ? 0.95 : 1.1, 10);
+  const addr = (a, big) => `${big ? `<b class="big">${esc(a.name || "")}</b>` : esc(a.name || "")}<br>${esc(a.addressLine1 || "")}${a.addressLine2 ? " " + esc(a.addressLine2) : ""}<br>${esc(a.city || "")}${a.city ? "," : ""} ${esc(a.stateOrProvinceCode || "")} ${esc(a.postalCode || "")}<br>${esc(a.countryCode || "US")}`;
+  const one = (n) => `<div class="lab"><div class="c tt">PLEASE LEAVE THIS LABEL UNCOVERED</div>
+    <div class="ph"><span class="fba">FBA</span><span class="pn">Pallet #: ${n}/${pallets}</span></div>
+    <div class="two"><div>SHIP FROM:<br>${addr(from)}</div><div>SHIP TO:<br>${addr({ ...to, name: s.warehouse || to.name }, true)}</div></div>
+    <div class="bar">${esc(s.name || planName || "")}</div>
+    <div class="pb"><div class="c">${c128}<div class="cid">${esc(cid)}</div></div><div>${p417}</div></div></div>`;
+  const labels = [];
+  for (let n = 1; n <= pallets; n++) for (let k = 0; k < perPallet; k++) labels.push(n);
+  const W = six ? sheet.w : 4, H = six ? sheet.h : 6;
+  const page = six
+    ? `@page{size:8.5in 11in;margin:0}.sheet{display:grid;grid-template-columns:repeat(2,${W}in);grid-auto-rows:${H}in;column-gap:${sheet.gapX}in;row-gap:${sheet.gapY}in;padding:${sheet.top}in 0 0 ${sheet.left}in;page-break-after:always;box-sizing:border-box;width:8.5in;height:11in;overflow:hidden}.lab{width:${W}in;height:${H}in}`
+    : "@page{size:4in 6in;margin:0}.lab{width:4in;height:6in;page-break-after:always;justify-content:center}";
+  let body = "";
+  if (six) { const cells = [...Array(Math.max(0, (sheet.start || 1) - 1)).fill(null), ...labels]; for (let i = 0; i < cells.length; i += 6) body += `<div class="sheet">${cells.slice(i, i + 6).map((n) => n ? one(n) : `<div class="lab blank"></div>`).join("")}</div>`; }
+  else body = labels.map(one).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Pallet labels ${esc(cid)}</title><style>${page}
+    *{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:Arial,Helvetica,sans-serif}
+    .lab{box-sizing:border-box;padding:0.14in 0.16in;overflow:hidden;display:flex;flex-direction:column}.blank{visibility:hidden}
+    .c{text-align:center}.tt{font-size:10px;font-weight:bold;margin-bottom:2px}
+    .ph{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid #000;line-height:1.1}.ph .fba{font-size:18px;font-weight:bold}.ph .pn{font-size:18px}
+    .two{display:grid;grid-template-columns:1fr 1.2fr;gap:8px;font-size:9.5px;line-height:1.2;margin:3px 0}.two .big{font-size:14px}
+    .bar{background:#000;color:#fff;font-weight:bold;font-size:8.5px;padding:1px 4px;white-space:nowrap;overflow:hidden}
+    .pb{display:flex;justify-content:space-between;align-items:flex-start;margin-top:8px;gap:8px}.pb svg{display:block;margin:0 auto}
+    .cid{font-size:11px;margin-top:3px;border-bottom:1px solid #000;padding-bottom:6px;min-width:2.4in}
+    @media screen{body{background:#eee}.sheet,.lab{background:#fff;margin:12px auto;outline:1px dashed #bbb}.sheet .lab{margin:0;outline:1px dotted #ccc}}</style></head><body>${body}</body></html>`;
+}
+
 // Box label document (FBA carton labels) — used by the shipment page and Warehouse scanning
 function boxLabelHtml(bw, { s, planName, from, to, labels, six, sheet = {} }) {
   // barcodes at a fixed bar width (no stretching): every bar/module is exactly X inches, like 9Yard's labels
@@ -1889,7 +1928,8 @@ async function shipPlanPage(el, id) {
         <div class="card" style="padding:12px 16px"><div class="row between">
           <div><b>${esc(s.confirmationId || s.shipmentId)}</b> → <b>${esc(s.warehouse || "")}</b> <span class="small muted">${esc(s.city || "")} ${esc(s.state || "")}</span></div>
           <div class="row" style="flex:1;max-width:480px;gap:10px"><div class="progress" style="flex:1"><div style="width:${total ? boxedAll / total * 100 : 0}%;background:${boxedAll === total ? "var(--good)" : "var(--brand-2)"}"></div></div>
-            <span class="small"><b>${fmtN(boxedAll)}</b> / ${fmtN(total)} units boxed · <b>${L.length}</b> boxes</span></div></div></div>
+            <span class="small"><b>${fmtN(boxedAll)}</b> / ${fmtN(total)} units boxed · <b>${L.length}</b> boxes</span>
+            <button class="sm" id="palbtn" title="Print pallet labels (4 per pallet)">🏷 Pallet labels</button></div></div></div>
         <div class="boxing">
           <div class="card flush"><div class="card-h" style="padding:12px 14px 0"><h2>Products (${(s.items || []).length})</h2>
             <div class="row"><button class="sm" id="caseall" title="Fill boxes using each product's usual units per box">Box all with case qty</button><button class="sm" id="boxrest">Box all remaining</button></div></div>
@@ -1923,6 +1963,7 @@ async function shipPlanPage(el, id) {
 
       // ---- events ----
       $$("[data-tab]").forEach((b) => b.onclick = () => { cur = Number(b.dataset.tab); sel.clear(); draw(); });
+      $("#palbtn").onclick = () => palletDialog(s);
       $$("[data-addbox]").forEach((b) => b.onclick = () => addBoxesDialog(s, b.dataset.addbox));
       $$("[data-fn]").forEach((b) => b.onclick = () => window.open(`/api/ship/plans/${id}/unit-labels?sku=${encodeURIComponent(b.dataset.fn)}&type=letter`, "_blank"));
       $("#caseall").onclick = () => {
@@ -2097,6 +2138,39 @@ async function shipPlanPage(el, id) {
         sheet.start = Math.min(6, Math.max(1, Math.round(sheet.start || 1)));
         try { const { start, ...keep } = sheet; localStorage.setItem("mm-sheet-v2", JSON.stringify(keep)); } catch {}
         m.close(); draw();
+      };
+    };
+
+    const palletDialog = (s) => {
+      if (!s.confirmationId) return toast("This shipment has no Amazon shipment ID yet — press Refresh.", true);
+      const key = `mm-pallets-${s.shipmentId}`;
+      let n0 = ""; try { n0 = localStorage.getItem(key) || ""; } catch {}
+      n0 = n0 || s.freight?.pallets || "";
+      const m = modal(`<h2>Pallet labels — ${esc(s.confirmationId)}</h2>
+        <p class="small muted">Prints ${"<b>4 labels per pallet</b>"} (one for each side), numbered Pallet 1/N, 2/N…</p>
+        <div class="form-grid"><label class="f">How many pallets?<input type="number" min="1" max="60" id="pl-n" value="${esc(n0)}" placeholder="e.g. 3"></label>
+          <label class="f">Labels per pallet<input type="number" min="1" max="8" id="pl-k" value="4"></label>
+          <label class="f">Template<select id="pl-f"><option value="6up" ${fmt === "6up" ? "selected" : ""}>6 per page (${sheet.w}×${sheet.h} in)</option><option value="4x6" ${fmt === "4x6" ? "selected" : ""}>4×6 thermal</option></select></label></div>
+        <p class="small" id="pl-sum"></p>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="pl-ok">Print pallet labels</button></div>`);
+      const sum = () => { const n = Math.round(+$("#pl-n", m.el).value || 0), k = Math.round(+$("#pl-k", m.el).value || 0), six = $("#pl-f", m.el).value === "6up"; $("#pl-sum", m.el).innerHTML = n > 0 && k > 0 ? `${n} pallet${n === 1 ? "" : "s"} × ${k} = <b>${n * k}</b> labels${six ? ` · ${Math.ceil((n * k + sheet.start - 1) / 6)} sheet${Math.ceil((n * k + sheet.start - 1) / 6) === 1 ? "" : "s"}` : ""}` : ""; };
+      ["#pl-n", "#pl-k", "#pl-f"].forEach((q) => { $(q, m.el).oninput = sum; $(q, m.el).onchange = sum; }); sum();
+      setTimeout(() => $("#pl-n", m.el).focus(), 50);
+      $("#pl-ok", m.el).onclick = async () => {
+        const n = Math.round(+$("#pl-n", m.el).value || 0), k = Math.round(+$("#pl-k", m.el).value || 0), six = $("#pl-f", m.el).value === "6up";
+        if (!(n > 0 && n <= 60)) return toast("Enter how many pallets (1–60).", true);
+        if (!(k > 0 && k <= 8)) return toast("Labels per pallet: 1–8.", true);
+        try { localStorage.setItem(key, String(n)); } catch {}
+        const w = window.open("", "_blank");
+        if (!w) return toast("Allow pop-ups for this site to print labels.", true);
+        m.close();
+        w.document.write("<p style='font:14px Arial;padding:20px'>Preparing labels…</p>");
+        let bw; try { bw = await loadBarcodes(); } catch { w.close(); return toast("Couldn't load the barcode generator — check your connection.", true); }
+        w.document.open();
+        w.document.write(palletLabelHtml(bw, { s, planName: p.name, from: p.address || {}, to: s.destAddress || {}, pallets: n, perPallet: k, six, sheet }));
+        w.document.close();
+        setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
+        if (six) { sheet.start = 1; }
       };
     };
 
