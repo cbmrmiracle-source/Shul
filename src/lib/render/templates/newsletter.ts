@@ -203,7 +203,10 @@ export function render(d: RenderData): SafeHtml {
   const parsha = by(items, "parsha_nutshell").map((p) => card("📜", "Parsha in a Nutshell", text(p.body)));
   const haftorah = by(items, "haftorah").map((p) => card("📖", "Haftorah in a Nutshell", text(p.body)));
 
-  const calEvents = calendarNotes(d);
+  const calEvents =
+    d.thisWeekNotes !== undefined
+      ? d.thisWeekNotes.split("\n").map((l) => l.trim()).filter(Boolean)
+      : calendarNotes(d);
   const calendarCard = calEvents.length
     ? card("🌙", "This Week", html`${calEvents.map((e) => html`<div>${e}</div>`)}`)
     : "";

@@ -55,6 +55,14 @@ describe("print newsletter", () => {
     expect(p2).toContain("Week in Jewish History");
   });
 
+  it("uses this week's own 'This Week' text, or leaves the box out", () => {
+    const own = buildHtml(T, { ...data, thisWeekNotes: "Rosh Chodesh Teves — Shabbos & Sunday\n\nChanukah party" });
+    expect(own).toContain("<div>Rosh Chodesh Teves — Shabbos &amp; Sunday</div><div>Chanukah party</div>");
+    const none = buildHtml(T, { ...data, events: [{ date: data.days[0].date, title: "Rosh Chodesh Elul", kind: "roshChodesh" } as never], thisWeekNotes: "" });
+    expect(none).not.toContain("🌙");
+    expect(none).not.toContain(">This Week<");
+  });
+
   it("leaves out empty sections", () => {
     const empty = buildHtml(T, fixture());
     expect(empty).not.toContain("Mazal Tov");

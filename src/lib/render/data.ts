@@ -65,6 +65,8 @@ export interface RenderData {
   weekdaySections: DaySection<ScheduleRow>[];
   candleLighting: string;
   shabbosEnds: string;
+  /** This week's text for the print newsletter's "This Week" box, when typed by hand ("" = no box). */
+  thisWeekNotes?: string;
   /** Shiurim follow their hand-set order rather than day and time. */
   manualShiurOrder?: boolean;
   /** Print newsletter: which page/column each box goes in (unset = defaults). */
@@ -199,6 +201,7 @@ export async function buildRenderData(week: Week): Promise<RenderData> {
     candleLighting: rowDisplay(schedule.friday, "candle_lighting", cal.days[0].zmanim.candleLighting, formatTime),
     shabbosEnds: rowDisplay(schedule.shabbos, "shabbos_ends", cal.days[1].zmanim.shabbosEnds, formatTime),
     manualShiurOrder: org.manualShiurOrder,
+    thisWeekNotes: week.calendarOverrides.thisWeekNotes,
     newsletterLayout: resolveLayout(org.newsletterLayout, week.newsletterLayout),
     items: byPub,
     pendingCount,

@@ -7,7 +7,8 @@ import { resolveLayout } from "@/lib/newsletter-layout";
 import { renderPublication } from "@/lib/render/service";
 import { TEMPLATES } from "@/lib/render/templates";
 import { getOrganization, getWeekByDate } from "@/lib/weeks";
-import { saveWeekLayout } from "./actions";
+import { calendarNotes } from "@/lib/render/templates/newsletter";
+import { saveThisWeekNotes, saveWeekLayout } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,8 @@ export default async function NewsletterLayoutPage({
   const v = `${week.updatedAt.getTime()}-${saved ?? ""}`;
   const title = week.calendarOverrides.shabbosTitleEn || week.calendarAuto.shabbosTitle.en;
   const changed = Object.keys(week.newsletterLayout).length > 0;
+  const autoNotes = calendarNotes({ days: week.calendarAuto.days, events: week.calendarAuto.events });
+  const typed = week.calendarOverrides.thisWeekNotes;
 
   return (
     <div className="space-y-4">
@@ -66,7 +69,41 @@ export default async function NewsletterLayoutPage({
             .
           </p>
         </form>
-        <div className="space-y-3">
+        <form id="this-week" action={saveThisWeekNotes} className="card scroll-mt-4 space-y-2 self-start p-4 lg:col-start-1">
+          <input type="hidden" name="weekDate" value={date} />
+          <h2 className="font-semibold text-navy">🌙 &ldquo;This Week&rdquo; box</h2>
+          <p className="text-xs text-stone-500">
+            {typed === undefined
+              ? "Filled in automatically from the calendar (Rosh Chodesh, fasts, Mevorchim, molad). Change the text to use your own."
+              : typed === ""
+                ? "Left out of this week's newsletter."
+                : "Using your own text this week."}
+            {" "}One line per note. Other weeks aren&apos;t affected.
+          </p>
+          <textarea
+            name="thisWeekNotes"
+            rows={4}
+            defaultValue={typed || autoNotes.join("\n")}
+            className="input w-full text-sm"
+            placeholder="Rosh Chodesh Teves — Sunday & Monday"
+          />
+          <div className="flex flex-wrap gap-2">
+            <button name="mode" value="text" className="btn-primary">
+              Save this text
+            </button>
+            {typed !== "" && (
+              <button name="mode" value="remove" className="btn">
+                Remove the box this week
+              </button>
+            )}
+            {typed !== undefined && (
+              <button name="mode" value="auto" className="btn">
+                Go back to automatic
+              </button>
+            )}
+          </div>
+        </form>
+        <div className="space-y-3 lg:col-start-2 lg:row-span-2 lg:row-start-1">
           {error ? (
             <p className="rounded bg-red-50 p-3 text-sm text-red-800">Couldn&apos;t generate: {error}</p>
           ) : warnings.length > 0 ? (

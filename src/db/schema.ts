@@ -118,6 +118,8 @@ export interface CalendarOverrides {
   hebrewYearHe?: string;
   /** Per-day zman overrides: { "2026-08-28": { candleLighting: 1170 } } */
   zmanim?: Record<string, Record<string, number>>;
+  /** Print newsletter "This Week" box, one note per line. Unset = automatic; "" = leave the box out. */
+  thisWeekNotes?: string;
 }
 
 export const week = pgTable("week", {
