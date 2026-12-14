@@ -71,13 +71,30 @@ export async function importShipment(S: Store, shipmentId: string) {
   return S.one(`SELECT * FROM fba_shipments WHERE shipment_id=?`, id);
 }
 
-/** Connect FBA shipments to the plans created in this system. */
+/**
+ * Connect FBA shipments to the plans created in this system. Runs whenever the Shipping list is built, so a shipment
+ * never depends on the background sync to show as made here. Any plan that reached Amazon counts (a plan cancelled
+ * here later still made the shipment); the plan's Amazon shipment IDs come from its shipments, or from its name
+ * (the system renames a plan to its shipment IDs) when an older plan never stored them.
+ */
+let diagDone = false; // TEMP: log the plans once per instance to check the link
 export function linkPlans(S: Store) {
-  for (const p of S.all(`SELECT id, created_by, data FROM ship_plans WHERE status NOT IN ('draft','cancelled')`)) {
-    const d = JSON.parse(p.data || "{}");
-    for (const s of d.shipments || []) {
-      if (s.confirmationId) S.run(`UPDATE fba_shipments SET plan_id=?, submitted_by=COALESCE(submitted_by, ?) WHERE shipment_id=? AND (plan_id IS NULL OR plan_id<>?)`, p.id, p.created_by, s.confirmationId, p.id);
-    }
+  const want = new Map<string, any>();
+  for (const p of S.all(`SELECT id, name, status, created_by, data FROM ship_plans WHERE inbound_plan_id IS NOT NULL OR status<>'draft' ORDER BY id`)) {
+    let d: any = {}; try { d = JSON.parse(p.data || "{}"); } catch { /* bad data */ }
+    const ids = new Set<string>((d.shipments || []).map((s: any) => s.confirmationId).filter(Boolean));
+    for (const m of String(p.name || "").match(/\bFBA[0-9A-Z]{8,}\b/g) || []) ids.add(m);
+    for (const sid of ids) want.set(sid, p); // newest plan wins
+    if (!diagDone) console.log(`linkPlans diag: plan ${p.id} [${p.status}] "${p.name}" ids=${[...ids].join(",")} shipments=${(d.shipments || []).length}`);
+  }
+  if (!diagDone) console.log(`linkPlans diag row: ${JSON.stringify(S.one(`SELECT shipment_id, plan_id, status, name FROM fba_shipments WHERE shipment_id='FBA1B07F0749'`) || null)}`);
+  diagDone = true;
+  const rows = S.all(`SELECT shipment_id, plan_id FROM fba_shipments WHERE plan_id IS NULL OR plan_id NOT IN (SELECT id FROM ship_plans)`);
+  for (const r of rows) {
+    const p = want.get(r.shipment_id);
+    if (!p) continue;
+    S.run(`UPDATE fba_shipments SET plan_id=?, submitted_by=COALESCE(submitted_by, ?) WHERE shipment_id=?`, p.id, p.created_by, r.shipment_id);
+    console.log(`linkPlans: ${r.shipment_id} -> plan ${p.id} (was ${r.plan_id ?? "none"})`);
   }
 }
 
@@ -115,6 +132,7 @@ export async function syncShipments(S: Store): Promise<boolean> {
 
 /** Rows for the Shipping page: every FBA shipment plus our drafts / plans still being set up. */
 export function shipmentList(S: Store) {
+  linkPlans(S);
   const prods = new Map<string, any>(S.all(`SELECT sku, asin, title, image, price FROM products`).map((p) => [p.sku, p]));
   const plans = S.all(`SELECT id, name, status, inbound_plan_id, created_by, created_at, updated_at, data FROM ship_plans ORDER BY id DESC`);
   const planById = new Map(plans.map((p) => [p.id, { ...p, data: JSON.parse(p.data || "{}") }]));
