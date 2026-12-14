@@ -17,8 +17,15 @@ const OPEN_PO = ["Working", "Inbound", "Receiving"];
 // ---------- warehouses ----------
 export function ensureWarehouses(S: Store) {
   if (!S.one(`SELECT 1 x FROM warehouses LIMIT 1`)) {
-    S.run(`INSERT INTO warehouses (name, address, is_default, is_deduct) VALUES ('Mr Miracle', '319 Moffat Street, Brooklyn, NY 11237', 1, 0)`);
-    S.run(`INSERT INTO warehouses (name, address, is_default, is_deduct) VALUES ('Mr Miracle FBA INTERIM', '', 0, 1)`);
+    S.run(`INSERT INTO warehouses (name, address, is_default, is_deduct) VALUES ('Mr Miracle', '319 Moffat Street, Brooklyn, NY 11237', 1, 1)`);
+    S.run(`INSERT INTO warehouses (name, address, is_default, is_deduct) VALUES ('Mr Miracle FBA INTERIM', '', 0, 0)`);
+  }
+  // once: FBA shipment deductions come out of the Mr Miracle warehouse, not the interim one (changeable in Warehouses)
+  if (!S.setting<any>("deduct_wh_mrm", false)) {
+    const mrm = S.one(`SELECT id FROM warehouses WHERE lower(trim(name))='mr miracle' AND active=1`)?.id
+      || S.one(`SELECT id FROM warehouses WHERE is_default=1 AND active=1 AND lower(name) NOT LIKE '%interim%' ORDER BY id LIMIT 1`)?.id;
+    if (mrm) { S.run(`UPDATE warehouses SET is_deduct=0`); S.run(`UPDATE warehouses SET is_deduct=1 WHERE id=?`, mrm); }
+    S.setSetting("deduct_wh_mrm", true);
   }
 }
 const whByName = (S: Store, name: string) => S.one(`SELECT id FROM warehouses WHERE lower(name)=lower(?)`, String(name || "").trim())?.id || null;
