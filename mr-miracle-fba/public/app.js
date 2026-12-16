@@ -2655,10 +2655,11 @@ PAGES["inv-products"] = async (el, params) => {
     if (term) rows = rows.filter((p) => (p.name + " " + (p.title || "") + " " + (p.upc || "") + " " + p.skus.join(" ") + " " + (p.asins || []).join(" ")).toLowerCase().includes(term));
     const act = P.filter((p) => p.active);
     el.innerHTML = header("Products", "Physical items you stock — every SKU is mapped to these", (canShip() ? `<button id="stk">Upload stock</button>` : "") + (canEdit() ? `<button id="up">Upload CSV</button><button id="dl">Download CSV</button><button class="primary" id="new">New product</button>` : `<button id="dl">Download CSV</button>`)) + `
-      <div class="grid g4" style="margin-bottom:16px">${kpi("Products", fmtN(act.length), `${fmtN(act.filter((p) => !p.skus.length).length)} not mapped to any SKU`)}
+      <div class="grid" style="margin-bottom:16px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">${kpi("Products", fmtN(act.length), `${fmtN(act.filter((p) => !p.skus.length).length)} not mapped to any SKU`)}
         ${kpi("Units in warehouse", fmtN(act.reduce((a, p) => a + p.onHand, 0)), `${fmtN(act.reduce((a, p) => a + p.reserved, 0))} in shipments · ${fmtN(act.reduce((a, p) => a + p.free, 0))} available · ${fmtC(act.reduce((a, p) => a + p.value, 0))}`)}
-        ${kpi("Inbound on POs", fmtN(act.reduce((a, p) => a + p.inbound, 0)), fmtC(act.reduce((a, p) => a + p.inbound * (p.avg_cost || 0), 0)))}
-        ${kpi("At FBA (via SKUs)", fmtN(act.reduce((a, p) => a + p.fba, 0)), fmtC(act.reduce((a, p) => a + p.fba * (p.avg_cost || 0), 0)))}</div>
+        ${kpi("Inbound to warehouse", fmtN(act.reduce((a, p) => a + p.inbound, 0)), `on open POs · ${fmtC(act.reduce((a, p) => a + p.inbound * (p.avg_cost || 0), 0))}`)}
+        ${kpi("In transit to FBA", fmtN(act.reduce((a, p) => a + p.transit, 0)), `deducted, not received yet · ${fmtC(act.reduce((a, p) => a + p.transit * (p.avg_cost || 0), 0))}`)}
+        ${kpi("In FBA", fmtN(act.reduce((a, p) => a + p.fba, 0)), `at Amazon · ${fmtC(act.reduce((a, p) => a + p.fba * (p.avg_cost || 0), 0))}`)}</div>
       <div class="card"><div class="row between"><div class="seg" id="seg">${[["active", "Active"], ["stock", "In stock"], ["nomap", "No SKU mapped"], ["novendor", "No vendor"], ["inactive", "Inactive"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
         <input id="q" placeholder="Search name, title, UPC, SKU or ASIN" style="width:280px" value="${esc(term)}"></div></div>
       <div class="card flush" id="t"></div>`;
@@ -2666,10 +2667,11 @@ PAGES["inv-products"] = async (el, params) => {
       { k: "name", l: "Product", f: (p) => `<a href="#/inv-products?id=${p.id}">${prodCell({ sku: p.name, title: p.title, image: p.image })}</a>`, cls: "prod", sort: (p) => p.name.toLowerCase() },
       { k: "skus", l: "SKUs", n: 1, f: (p) => p.skus.length ? fmtN(p.skus.length) : `<span class="badge warn">0</span>`, sort: (p) => p.skus.length },
       { k: "onHand", l: "Warehouse", n: 1, f: (p) => `<b>${fmtN(p.onHand)}</b>` },
-      { k: "reserved", l: "In shipments", n: 1, f: (p) => p.reserved ? `<span class="warn" title="Reserved for shipments being worked on (not deducted yet)">${fmtN(p.reserved)}</span>` : "0" },
+      { k: "reserved", l: "In shipments", n: 1, f: (p) => p.reserved ? `<span class="warn" title="In the warehouse, reserved for shipments with an FBA ID (not deducted yet)">${fmtN(p.reserved)}</span>` : "0" },
       { k: "free", l: "Available", n: 1, f: (p) => `<b class="${p.free < 0 ? "bad" : p.free > 0 ? "good" : ""}">${fmtN(p.free)}</b>` },
-      { k: "inbound", l: "Inbound", n: 1, f: (p) => p.inbound ? `<span class="info">${fmtN(p.inbound)}</span>` : "0" },
-      { k: "fba", l: "FBA", n: 1, f: (p) => fmtN(p.fba) },
+      { k: "inbound", l: "Inbound", n: 1, f: (p) => p.inbound ? `<span class="info" title="On open purchase orders, coming to the warehouse">${fmtN(p.inbound)}</span>` : "0" },
+      { k: "transit", l: "To FBA", n: 1, f: (p) => p.transit ? `<span class="info" title="Deducted from the warehouse, not received at Amazon yet">${fmtN(p.transit)}</span>` : "0" },
+      { k: "fba", l: "In FBA", n: 1, f: (p) => fmtN(p.fba) },
       { k: "total", l: "Total", n: 1, f: (p) => `<b>${fmtN(p.total)}</b>` },
       { k: "avg_cost", l: "Avg cost", n: 1, f: (p) => fmtC(p.avg_cost) },
       { k: "value", l: "Value", n: 1, f: (p) => fmtC(p.value) },
@@ -2680,8 +2682,8 @@ PAGES["inv-products"] = async (el, params) => {
     $$("#seg button").forEach((b) => b.onclick = () => { f = b.dataset.f; draw(); });
     $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); const q = $("#q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
     $("#dl").onclick = () => downloadCsv(`products-${todayLA()}.csv`,
-      ["ItemId", "ImageUrl", "Title", "Product ID", "Upc", "AveragePrice", "VendorCost", "WarehouseStock", "InShipments", "InboundStock", "FbaQty", "TotalStock", "StockValue", "SuggestedQuantity", "SKU's", "SkusMapped", "Vendor"],
-      P.map((p) => [p.id, p.image || "", p.title || "", p.name, p.upc || "", p.avg_cost, p.vendor?.price ?? "", p.onHand, p.reserved, p.inbound, p.fba, p.total, p.value, p.suggested, p.skus.length, p.skus.join(" ,"), p.vendor?.name || ""]));
+      ["ItemId", "ImageUrl", "Title", "Product ID", "Upc", "AveragePrice", "VendorCost", "WarehouseStock", "InShipments", "InboundStock", "InTransitToFba", "FbaQty", "TotalStock", "StockValue", "SuggestedQuantity", "SKU's", "SkusMapped", "Vendor"],
+      P.map((p) => [p.id, p.image || "", p.title || "", p.name, p.upc || "", p.avg_cost, p.vendor?.price ?? "", p.onHand, p.reserved, p.inbound, p.transit, p.fba, p.total, p.value, p.suggested, p.skus.length, p.skus.join(" ,"), p.vendor?.name || ""]));
     if ($("#up")) $("#up").onclick = () => uploadCsv("products", "Products", async () => { d = await GET("/inv/products"); draw(); });
     if ($("#stk")) $("#stk").onclick = () => stockUploadDialog(async () => { d = await GET("/inv/products"); draw(); });
     if ($("#new")) $("#new").onclick = () => editProduct({}, async (id) => { location.hash = "#/inv-products?id=" + id; });
@@ -2713,16 +2715,33 @@ async function invProductPage(el, id) {
   const d = await GET(`/inv/products/${id}`);
   const p = d.product;
   el.innerHTML = header(esc(p.name), esc(p.title || ""), `<a class="btn" href="#/inv-products">← Products</a>${canEdit() ? `<button id="edit">Edit</button>` : ""}${canShip() ? `<button id="adj">Adjust stock</button><button id="xfer">Transfer</button>` : ""}`) + `
-    <div class="grid" style="margin-bottom:16px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">${kpi("Warehouse", fmtN(p.onHand), fmtC(p.value))}${kpi("In shipments", fmtN(p.reserved), p.reservedBy?.length ? `<a href="javascript:void 0" onclick="document.getElementById('resv').scrollIntoView({behavior:'smooth'})">${p.reservedBy.length} shipment${p.reservedBy.length === 1 ? "" : "s"} — see list ↓</a>` : "reserved, not deducted yet")}${kpi("Available", fmtN(p.free), fmtC(p.free * (p.avg_cost || 0)))}${kpi("Inbound", fmtN(p.inbound), "on open POs")}
-      ${kpi("FBA", fmtN(p.fba), "via mapped SKUs")}${kpi("Avg cost", fmtC(p.avg_cost), `total value ${fmtC(p.totalValue)}`)}${kpi("Restock", fmtN(p.suggested), `${fmtN(p.perDay, 1)}/day · ${p.coverDays} days cover`)}</div>
+    <div class="grid" style="margin-bottom:16px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">${kpi("Warehouse", fmtN(p.onHand), fmtC(p.value))}${kpi("In shipments", fmtN(p.reserved), p.reservedBy?.length ? `<a href="javascript:void 0" onclick="document.getElementById('resv').scrollIntoView({behavior:'smooth'})">${p.reservedBy.length} shipment${p.reservedBy.length === 1 ? "" : "s"} — see list ↓</a>` : "reserved, not deducted yet")}${kpi("Available", fmtN(p.free), fmtC(p.free * (p.avg_cost || 0)))}${kpi("Inbound to warehouse", fmtN(p.inbound), "on open POs")}
+      ${kpi("In transit to FBA", fmtN(p.transit), p.transitBy?.length ? `<a href="javascript:void 0" onclick="document.getElementById('trn').scrollIntoView({behavior:'smooth'})">${p.transitBy.length} shipment${p.transitBy.length === 1 ? "" : "s"} — see list ↓</a>` : "deducted, not received yet")}
+      ${kpi("In FBA", fmtN(p.fba), "at Amazon, via mapped SKUs")}${kpi("Avg cost", fmtC(p.avg_cost), `total value ${fmtC(p.totalValue)}`)}${kpi("Restock", fmtN(p.suggested), `${fmtN(p.perDay, 1)}/day · ${p.coverDays} days cover`)}</div>
     <div class="grid g2">
       <div class="card flush"><div class="card-h"><h2>Stock by warehouse</h2></div><div id="st"></div></div>
       <div class="card flush"><div class="card-h"><h2>Mapped SKUs</h2><a class="small" href="#/inv-skus">Edit on SKUs page →</a></div><div id="mp"></div></div></div>
     <div class="card flush"><div class="card-h"><h2>Vendors</h2>${canEdit() ? `<button class="sm" id="addvi">+ Vendor item</button>` : ""}</div><div id="vi"></div></div>
     ${p.reservedBy?.length ? `<div class="card flush" id="resv"><div class="card-h"><h2>In shipments (${fmtN(p.reserved)})</h2><span class="small muted">shipments with an FBA ID, not deducted yet — deduct a shipment to take these units out</span></div><div id="rs"></div></div>` : ""}
+    ${p.transitBy?.length ? `<div class="card flush" id="trn"><div class="card-h"><h2>In transit to FBA (${fmtN(p.transit)})</h2><span class="small muted">deducted from the warehouse, not received at Amazon yet</span></div><div id="trt"></div></div>` : ""}
     ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders (${d.openPos.length})</h2></div><div id="op"></div></div>` : ""}
     ${d.pastPos?.length ? `<div class="card flush"><div class="card-h"><h2>Past purchase orders (${d.pastPos.length})</h2><span class="small muted">newest first</span></div><div id="pp"></div></div>` : ""}
     <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>`;
+  if (p.transitBy?.length) {
+    table($("#trt"), [
+      { k: "ref", l: "Shipment", f: (r) => `<a href="${r.link}"><b>${esc(r.shipments.map((x) => x.id).join(" + ") || r.ref)}</b></a><div class="small faint">deducted ${dt(r.at)}</div>` },
+      { k: "status", l: "Amazon status", f: (r) => r.shipments.map((x) => `<span class="badge">${esc(x.status || "")}</span>`).join(" ") || "—" },
+      { k: "deducted", l: "Deducted", n: 1, f: (r) => fmtN(r.deducted) },
+      { k: "received", l: "Received at Amazon", n: 1, f: (r) => fmtN(r.received) },
+      { k: "units", l: "In transit", n: 1, f: (r) => `<b>${fmtN(r.units)}</b>` },
+      ...(canShip() ? [{ k: "x", l: "", noSort: 1, f: (r) => `<button class="sm" data-clr="${esc(r.ref)}" title="Stop counting this shipment as in transit (e.g. Amazon received more of one item and less of another)">Clear</button>` }] : []),
+    ], p.transitBy, { tall: false });
+    $$("[data-clr]").forEach((b) => b.onclick = async () => {
+      const ref = b.dataset.clr;
+      if (!(await confirmBox("Clear in transit?", `Stop counting what's left of ${ref.startsWith("PLAN-") ? "this shipment" : ref} as in transit to FBA, for every product on it. You can restore it from the shipment page.`, "Clear"))) return;
+      try { await api("POST", "/ship/deduct/clear", ref.startsWith("PLAN-") ? { planId: Number(ref.slice(5)) } : { fbaId: ref }); toast("Cleared"); route(); } catch (e) { toast(e.message, true); }
+    });
+  }
   if (p.reservedBy?.length) table($("#rs"), [
     { k: "name", l: "Shipment", f: (r) => `<a href="${r.link}"><b>${esc(r.plan ? r.name : r.ref)}</b></a>${r.plan ? ` <span class="badge brand">MrM System</span>` : ""}<div class="small faint">${esc(r.plan ? `${r.ref}${r.created ? " · created " + new Date(r.created).toISOString().slice(0, 10) : ""}` : r.name)}</div>` },
     { k: "status", l: "Status", f: (r) => `<span class="badge">${esc(String(r.status || "").toUpperCase())}</span>` },
@@ -3018,7 +3037,7 @@ PAGES["purch-forecast"] = async (el) => {
       { k: "sold7", l: "Sold 7d", n: 1, f: (p) => fmtN(p.sold7) }, { k: "sold30", l: "Sold 30d", n: 1, f: (p) => fmtN(p.sold30) }, { k: "perDay", l: "Per day", n: 1, f: (p) => fmtN(p.perDay, 1) },
       { k: "coverDays", l: "Cover days", n: 1, f: (p) => `<span title="lead ${p.vendor?.leadDays ?? "?"} + purchase ${p.vendor?.purchaseDays ?? "?"}">${fmtN(p.coverDays)}</span>` },
       { k: "onHand", l: "Warehouse", n: 1, f: (p) => fmtN(p.onHand) }, { k: "inbound", l: "Inbound", n: 1, f: (p) => fmtN(p.inbound) }, { k: "fba", l: "FBA", n: 1, f: (p) => fmtN(p.fba) },
-      { k: "daysLeft", l: "Days of stock", n: 1, f: (p) => p.perDay ? fmtN((p.onHand + p.inbound + p.fba) / p.perDay) : "—", sort: (p) => p.perDay ? (p.onHand + p.inbound + p.fba) / p.perDay : 1e9 },
+      { k: "daysLeft", l: "Days of stock", n: 1, f: (p) => p.perDay ? fmtN((p.onHand + p.inbound + (p.transit || 0) + p.fba) / p.perDay) : "—", sort: (p) => p.perDay ? (p.onHand + p.inbound + (p.transit || 0) + p.fba) / p.perDay : 1e9 },
       { k: "suggested", l: "Suggested", n: 1, f: (p) => p.suggested > 0 ? `<b class="info">${fmtN(p.suggested)}</b>` : `<span class="faint">${fmtN(p.suggested)}</span>` },
       { k: "buy", l: "Buy qty", n: 1, noSort: 1, f: (p) => `<input class="w-num" type="number" min="0" data-q="${p.id}" value="${q(p)}">` },
       { k: "vendor", l: "Vendor", f: (p) => p.vendor ? `<span class="small"><b>${esc(p.vendor.name)}</b> · ${fmtC(p.vendor.price)} · case ${fmtN(p.vendor.caseQty)}</span>` : `<span class="badge warn">no vendor</span>`, sort: (p) => p.vendor?.name || "" },
@@ -3403,9 +3422,19 @@ async function deductSlot(slot, target, refresh) {
     const pv = await api("POST", "/ship/deduct/preview", target);
     const r = pv.record;
     const wh = (id) => pv.warehouses.find((w) => w.id === id)?.name || "";
-    slot.innerHTML = r ? `<span class="badge good">Deducted</span> ${esc(wh(r.warehouse_id))}<div class="small faint">${fmtN(r.units)} units · ${fmtC(r.value)} · ${dt(r.at)} · ${esc(r.user)}</div>${canShip() ? `<button class="sm" id="ded-btn" style="margin-top:4px">Undo</button>` : ""}`
+    const t = pv.transit;
+    const tr = !t ? "" : t.clearedAt ? `<div class="small faint">In transit cleared ${dt(t.clearedAt)} · ${esc(t.clearedBy || "")}${canShip() ? ` · <a href="javascript:void 0" id="tr-undo">restore</a>` : ""}</div>`
+      : t.units > 0 ? `<div class="small"><span class="info">${fmtN(t.units)} units in transit to FBA</span>${canShip() ? ` · <a href="javascript:void 0" id="tr-clr" title="Stop counting what's left as in transit (over / under received)">clear</a>` : ""}</div>`
+      : `<div class="small good">All received at Amazon</div>`;
+    slot.innerHTML = r ? `<span class="badge good">Deducted</span> ${esc(wh(r.warehouse_id))}<div class="small faint">${fmtN(r.units)} units · ${fmtC(r.value)} · ${dt(r.at)} · ${esc(r.user)}</div>${tr}${canShip() ? `<button class="sm" id="ded-btn" style="margin-top:4px">Undo</button>` : ""}`
       : `<span class="faint">${esc(wh(pv.warehouseId))} — not deducted yet</span>${pv.unmapped.length ? `<div class="small warn">${pv.unmapped.length} SKU${pv.unmapped.length === 1 ? "" : "s"} not mapped</div>` : ""}${canShip() ? `<div><button class="sm primary" id="ded-btn" style="margin-top:4px">Deduct from inventory</button></div>` : ""}`;
     const b = $("#ded-btn", slot); if (b) b.onclick = () => deductDialog(target, refresh);
+    const clr = async (undo) => {
+      if (!undo && !(await confirmBox("Clear in transit?", `Stop counting the ${fmtN(t.units)} units still in transit on this shipment (for example when Amazon received more of one item and less of another). You can restore it later.`, "Clear"))) return;
+      try { await api("POST", "/ship/deduct/clear", { ...target, undo }); toast(undo ? "Restored" : "Cleared"); deductSlot(slot, target, refresh); } catch (e) { toast(e.message, true); }
+    };
+    if ($("#tr-clr", slot)) $("#tr-clr", slot).onclick = () => clr(false);
+    if ($("#tr-undo", slot)) $("#tr-undo", slot).onclick = () => clr(true);
   } catch (e) { slot.innerHTML = `<span class="faint small">${esc(e.message)}</span>`; }
 }
 

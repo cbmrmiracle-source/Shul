@@ -2,7 +2,7 @@
 import type { Store } from "./store";
 import {
   InvError, PO_STATUSES, deduct, importStock, poBySkuCreate, poBySkuPreview, deductionPreview, ensureWarehouses, getPo, importCsv, move, posFromForecast, productStats,
-  receivePo, recalcPo, savePo, skuCosts, undoDeduct,
+  receivePo, recalcPo, savePo, skuCosts, undoDeduct, transitList, clearTransit, IN_FBA,
 } from "./inventory";
 import { randomToken } from "./util";
 import { parsePaste } from "./sendlists";
@@ -15,11 +15,16 @@ function shipmentLines(S: Store, b: any) {
   if (b.planId) {
     const lines = S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, Number(b.planId));
     need(lines.length, "This shipment has no products.");
-    return { ref: `PLAN-${Number(b.planId)}`, lines };
+    const pref = `PLAN-${Number(b.planId)}`;
+    if (!S.one(`SELECT 1 x FROM ship_deductions WHERE ref=?`, pref)) {
+      const own = S.one(`SELECT f.shipment_id, f.items_json FROM fba_shipments f JOIN ship_deductions d ON d.ref=f.shipment_id WHERE f.plan_id=? LIMIT 1`, Number(b.planId));
+      if (own) return { ref: own.shipment_id, lines: JSON.parse(own.items_json || "[]").map((x: any) => ({ sku: x.sku, qty: x.shipped })).filter((x: any) => x.qty > 0) };
+    }
+    return { ref: pref, lines };
   }
   const row = S.one(`SELECT shipment_id, plan_id, items_json FROM fba_shipments WHERE shipment_id=?`, String(b.fbaId || ""));
   need(row, "Shipment not found.");
-  if (row.plan_id) return shipmentLines(S, { planId: row.plan_id });
+  if (row.plan_id && !S.one(`SELECT 1 x FROM ship_deductions WHERE ref=?`, row.shipment_id)) return shipmentLines(S, { planId: row.plan_id });
   const lines = JSON.parse(row.items_json || "[]").map((x: any) => ({ sku: x.sku, qty: x.shipped })).filter((x: any) => x.qty > 0);
   need(lines.length, "This shipment's SKU lines haven't loaded yet.");
   return { ref: row.shipment_id, lines };
@@ -55,7 +60,7 @@ export async function invRoutes(S: Store, request: Request, path: string, method
     need(p, "Product not found.");
     return {
       product: p,
-      mappings: S.all(`SELECT m.sku, m.qty, s.asin, s.title, s.status, s.image, i.total fba FROM inv_mappings m LEFT JOIN products s ON s.sku=m.sku LEFT JOIN inventory i ON i.sku=m.sku WHERE m.product_id=? ORDER BY m.qty`, id),
+      mappings: S.all(`SELECT m.sku, m.qty, s.asin, s.title, s.status, s.image, ${IN_FBA} fba FROM inv_mappings m LEFT JOIN products s ON s.sku=m.sku LEFT JOIN inventory i ON i.sku=m.sku WHERE m.product_id=? ORDER BY m.qty`, id),
       vendorItems: S.all(`SELECT vi.*, v.name vendor, v.lead_days, v.purchase_days FROM vendor_items vi LEFT JOIN vendors v ON v.id=vi.vendor_id WHERE vi.product_id=? ORDER BY vi.is_primary DESC, vi.price`, id),
       stock: S.all(`SELECT w.id, w.name, COALESCE(s.qty,0) qty FROM warehouses w LEFT JOIN stock s ON s.warehouse_id=w.id AND s.product_id=? WHERE w.active=1 ORDER BY w.id`, id),
       moves: S.all(`SELECT m.*, w.name warehouse FROM stock_moves m LEFT JOIN warehouses w ON w.id=m.warehouse_id WHERE m.product_id=? ORDER BY m.id DESC LIMIT 300`, id),
@@ -81,7 +86,7 @@ export async function invRoutes(S: Store, request: Request, path: string, method
     }
     const costs = skuCosts(S);
     return S.all(`SELECT s.sku, s.asin, s.fnsku, s.title, s.image, s.status, s.fulfillment, s.price, s.cogs, COALESCE(s.is_mrm, s.mrm_auto, 0) mrm,
-        i.fulfillable, i.total fba, i.inbound_shipped + i.inbound_receiving inbound FROM products s LEFT JOIN inventory i ON i.sku=s.sku ORDER BY s.sku`)
+        i.fulfillable, ${IN_FBA} fba, i.inbound_shipped + i.inbound_receiving inbound FROM products s LEFT JOIN inventory i ON i.sku=s.sku ORDER BY s.sku`)
       .map((s) => ({ ...s, mapped: maps.get(s.sku) || [], mappedCost: costs.get(s.sku) ?? null }));
   }
   if (path === "/api/inv/mappings" && method === "GET") {
@@ -286,7 +291,13 @@ export async function invRoutes(S: Store, request: Request, path: string, method
     const b = await body();
     const { ref, lines } = shipmentLines(S, b);
     const wh = Number(b.warehouseId) || S.one(`SELECT id FROM warehouses WHERE is_deduct=1 LIMIT 1`)?.id || S.one(`SELECT id FROM warehouses ORDER BY id LIMIT 1`).id;
-    return { ...deductionPreview(S, ref, lines, wh), warehouses: S.all(`SELECT id, name, is_deduct FROM warehouses WHERE active=1`), record: S.one(`SELECT * FROM ship_deductions WHERE ref=?`, ref) || null };
+    const record = S.one(`SELECT * FROM ship_deductions WHERE ref=?`, ref) || null;
+    return { ...deductionPreview(S, ref, lines, wh), warehouses: S.all(`SELECT id, name, is_deduct FROM warehouses WHERE active=1`), record, transit: record ? transitList(S, ref)[0] : null };
+  }
+  if (path === "/api/ship/deduct/clear" && method === "POST") { // clear (or restore) what is left "in transit to FBA"
+    const b = await body();
+    const { ref } = shipmentLines(S, b);
+    return { ok: true, transit: clearTransit(S, ref, who, !!b.undo) };
   }
   if (path === "/api/ship/deduct" && method === "POST") {
     const b = await body();

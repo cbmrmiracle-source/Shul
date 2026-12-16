@@ -155,4 +155,6 @@ export const MIGRATIONS: string[][] = [
   ["CREATE TABLE IF NOT EXISTS scan_codes (code TEXT PRIMARY KEY, sku TEXT NOT NULL, created_by TEXT, created_at INTEGER)"],
   // per-user screen settings (JSON object, e.g. which purchase order columns to show)
   ["ALTER TABLE users ADD COLUMN prefs TEXT"],
+  // "in transit to FBA" can be cleared by hand (over/under received shipments)
+  ["ALTER TABLE ship_deductions ADD COLUMN cleared_at INTEGER", "ALTER TABLE ship_deductions ADD COLUMN cleared_by TEXT"],
 ];

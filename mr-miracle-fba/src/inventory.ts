@@ -53,6 +53,42 @@ export function move(S: Store, o: { productId: number; warehouseId: number; qty:
 }
 
 // ---------- product stats ----------
+/** SQL: units of an `inventory` row that are physically at Amazon (not still inbound). */
+export const IN_FBA = `(COALESCE(i.total,0) - COALESCE(i.inbound_working,0) - COALESCE(i.inbound_shipped,0) - COALESCE(i.inbound_receiving,0))`;
+
+/**
+ * Deducted shipments still on their way to Amazon: per product, units deducted minus units Amazon has received
+ * on that shipment (never below 0). A deduction drops out once cleared by hand.
+ */
+export function transitList(S: Store, onlyRef?: string) {
+  const maps = new Map<string, { product_id: number; qty: number }[]>();
+  for (const m of S.all(`SELECT sku, product_id, qty FROM inv_mappings`)) { if (!maps.has(m.sku)) maps.set(m.sku, []); maps.get(m.sku)!.push(m); }
+  const out: any[] = [];
+  for (const d of S.all(`SELECT * FROM ship_deductions WHERE ${onlyRef ? "ref=?" : "cleared_at IS NULL"}`, ...(onlyRef ? [onlyRef] : []))) {
+    const pm = d.ref.match(/^PLAN-(\d+)$/);
+    const ships = pm ? S.all(`SELECT shipment_id, status, items_json FROM fba_shipments WHERE plan_id=?`, Number(pm[1]))
+      : S.all(`SELECT shipment_id, status, items_json FROM fba_shipments WHERE shipment_id=?`, d.ref);
+    const rec = new Map<number, number>();
+    for (const s of ships) for (const it of JSON.parse(s.items_json || "[]")) for (const m of maps.get(it.sku) || [])
+      rec.set(m.product_id, (rec.get(m.product_id) || 0) + (it.received || 0) * m.qty);
+    const lines = JSON.parse(d.lines || "[]").map((l: any) => {
+      const received = Math.round(rec.get(l.productId) || 0);
+      return { productId: l.productId, product: l.product, deducted: l.qty, received, transit: Math.max(0, l.qty - received) };
+    });
+    out.push({ ref: d.ref, at: d.at, clearedAt: d.cleared_at || null, clearedBy: d.cleared_by || null, shipments: ships.map((s) => ({ id: s.shipment_id, status: s.status })),
+      link: pm ? `#/shipping?id=${pm[1]}` : `#/shipping?fba=${encodeURIComponent(d.ref)}`, lines, units: lines.reduce((a: number, l: any) => a + l.transit, 0) });
+  }
+  return out;
+}
+
+export function clearTransit(S: Store, ref: string, user: string, undo = false) {
+  const d = S.one(`SELECT ref FROM ship_deductions WHERE ref=?`, ref);
+  need(d, "This shipment hasn't been deducted.");
+  if (undo) S.run(`UPDATE ship_deductions SET cleared_at=NULL, cleared_by=NULL WHERE ref=?`, ref);
+  else S.run(`UPDATE ship_deductions SET cleared_at=?, cleared_by=? WHERE ref=?`, Date.now(), user, ref);
+  S.audit(user, undo ? "ship.transit_unclear" : "ship.transit_clear", { ref });
+  return transitList(S, ref)[0];
+}
 export function productStats(S: Store, onlyId?: number) {
   const d = S.salesToday(), y = addDays(d, -1);
   const maps = S.all(`SELECT m.sku, m.product_id, m.qty FROM inv_mappings m`);
@@ -62,7 +98,14 @@ export function productStats(S: Store, onlyId?: number) {
   const onhand = new Map<number, number>(), fba = new Map<number, number>(), inbound = new Map<number, number>(), reserved = new Map<number, number>();
   const l7 = new Map<number, number>(), l14 = new Map<number, number>(), l30 = new Map<number, number>(), skus = new Map<number, string[]>();
   for (const s of S.all(`SELECT product_id, SUM(qty) q FROM stock GROUP BY product_id`)) onhand.set(s.product_id, s.q);
-  for (const r of S.all(`SELECT sku, total FROM inventory WHERE total > 0`)) for (const m of bySku.get(r.sku) || []) add(fba, m.product_id, r.total * m.qty);
+  // in FBA: only what is at Amazon (Amazon's total minus its inbound working / shipped / receiving)
+  for (const r of S.all(`SELECT i.sku, ${IN_FBA} q FROM inventory i WHERE i.total > 0`)) for (const m of bySku.get(r.sku) || []) add(fba, m.product_id, Math.max(0, r.q) * m.qty);
+  // in transit to FBA: deducted from the warehouse, not received at Amazon yet (and not cleared by hand)
+  const transit = new Map<number, number>(), transitBy = new Map<number, any[]>();
+  for (const t of transitList(S)) for (const l of t.lines) if (l.transit > 0) {
+    add(transit, l.productId, l.transit);
+    if (onlyId === l.productId) { if (!transitBy.has(l.productId)) transitBy.set(l.productId, []); transitBy.get(l.productId)!.push({ ...t, lines: undefined, deducted: l.deducted, received: l.received, units: l.transit }); }
+  }
   for (const r of S.all(`SELECT i.product_id, SUM(i.qty - i.received) q FROM po_items i JOIN purchase_orders p ON p.id=i.po_id
                          WHERE p.status IN ('Working','Inbound','Receiving') AND i.product_id IS NOT NULL GROUP BY i.product_id`)) inbound.set(r.product_id, Math.max(0, r.q));
   for (const r of S.all(`SELECT sku, SUM(CASE WHEN day > ? THEN units ELSE 0 END) a, SUM(CASE WHEN day > ? THEN units ELSE 0 END) b, SUM(units) c
@@ -106,16 +149,16 @@ export function productStats(S: Store, onlyId?: number) {
                          WHERE vi.active=1 ORDER BY vi.is_primary DESC, vi.price ASC`)) if (!vend.has(v.product_id)) vend.set(v.product_id, v);
   const rows = S.all(`SELECT * FROM inv_products ${onlyId ? "WHERE id=?" : ""} ORDER BY name`, ...(onlyId ? [onlyId] : []));
   return rows.map((p) => {
-    const oh = onhand.get(p.id) || 0, fb = Math.round(fba.get(p.id) || 0), ib = inbound.get(p.id) || 0, rs = Math.round(reserved.get(p.id) || 0);
+    const oh = onhand.get(p.id) || 0, fb = Math.round(fba.get(p.id) || 0), ib = inbound.get(p.id) || 0, rs = Math.round(reserved.get(p.id) || 0), tr = Math.round(transit.get(p.id) || 0);
     const a = l7.get(p.id) || 0, b = l14.get(p.id) || 0, c = l30.get(p.id) || 0;
     const daily = Math.max(c, (a * 4 + b * 2 + c) / 3) / 30;
     const v = vend.get(p.id);
     const cover = v ? (n(v.lead_days) + n(v.purchase_days)) : 30;
-    let suggested = Math.ceil(daily * cover - (oh + ib + fb));
+    let suggested = Math.ceil(daily * cover - (oh + ib + tr + fb));
     if (suggested > 0 && v && n(v.case_qty) > 1 && /up|yes/i.test(v.rounding || "")) suggested = Math.ceil(suggested / n(v.case_qty)) * n(v.case_qty);
     return {
-      ...p, onHand: oh, reserved: rs, ...(onlyId ? { reservedBy: [...(resBy.get(p.id)?.values() || [])].sort((a, b) => b.units - a.units) } : {}), free: oh - rs, available: oh - rs, inbound: ib, fba: fb, total: oh + ib + fb,
-      value: round2(oh * (p.avg_cost || 0)), totalValue: round2((oh + ib + fb) * (p.avg_cost || 0)),
+      ...p, onHand: oh, reserved: rs, ...(onlyId ? { reservedBy: [...(resBy.get(p.id)?.values() || [])].sort((a, b) => b.units - a.units) } : {}), free: oh - rs, available: oh - rs, inbound: ib, transit: tr, ...(onlyId ? { transitBy: transitBy.get(p.id) || [] } : {}), fba: fb, total: oh + ib + tr + fb,
+      value: round2(oh * (p.avg_cost || 0)), totalValue: round2((oh + ib + tr + fb) * (p.avg_cost || 0)),
       sold7: Math.round(a), sold14: Math.round(b), sold30: Math.round(c), perDay: round2(daily), coverDays: cover,
       suggested: daily ? suggested : Math.min(0, suggested), skus: skus.get(p.id) || [], asins: [...new Set((skus.get(p.id) || []).map((k) => asinOf.get(k)).filter(Boolean))],
       vendor: v ? { id: v.vendor_id, name: v.vendor, itemId: v.id, price: v.price || v.avg_price || p.avg_cost || 0, caseQty: v.case_qty, moq: v.moq, leadDays: v.lead_days, purchaseDays: v.purchase_days } : null,
