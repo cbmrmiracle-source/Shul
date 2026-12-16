@@ -77,18 +77,14 @@ export async function importShipment(S: Store, shipmentId: string) {
  * here later still made the shipment); the plan's Amazon shipment IDs come from its shipments, or from its name
  * (the system renames a plan to its shipment IDs) when an older plan never stored them.
  */
-let diagDone = false; // TEMP: log the plans once per instance to check the link
 export function linkPlans(S: Store) {
   const want = new Map<string, any>();
-  for (const p of S.all(`SELECT id, name, status, created_by, data FROM ship_plans WHERE inbound_plan_id IS NOT NULL OR status<>'draft' ORDER BY id`)) {
+  for (const p of S.all(`SELECT id, name, created_by, data FROM ship_plans WHERE inbound_plan_id IS NOT NULL OR status<>'draft' ORDER BY id`)) {
     let d: any = {}; try { d = JSON.parse(p.data || "{}"); } catch { /* bad data */ }
     const ids = new Set<string>((d.shipments || []).map((s: any) => s.confirmationId).filter(Boolean));
     for (const m of String(p.name || "").match(/\bFBA[0-9A-Z]{8,}\b/g) || []) ids.add(m);
     for (const sid of ids) want.set(sid, p); // newest plan wins
-    if (!diagDone) console.log(`linkPlans diag: plan ${p.id} [${p.status}] "${p.name}" ids=${[...ids].join(",")} shipments=${(d.shipments || []).length}`);
   }
-  if (!diagDone) console.log(`linkPlans diag row: ${JSON.stringify(S.one(`SELECT shipment_id, plan_id, status, name FROM fba_shipments WHERE shipment_id='FBA1B07F0749'`) || null)}`);
-  diagDone = true;
   const rows = S.all(`SELECT shipment_id, plan_id FROM fba_shipments WHERE plan_id IS NULL OR plan_id NOT IN (SELECT id FROM ship_plans)`);
   for (const r of rows) {
     const p = want.get(r.shipment_id);
