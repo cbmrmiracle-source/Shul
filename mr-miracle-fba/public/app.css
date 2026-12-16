@@ -444,7 +444,9 @@ button.sc-size:hover, button.sc-size:active { border-color: var(--brand-2); back
 /* number column headers line up with their right-aligned values */
 table.t th.n { text-align: right; }
 /* purchase order lines */
-table.po-items td.po-hist { min-width: 230px; white-space: nowrap; }
+table.po-items td.po-hist { white-space: nowrap; }
+table.po-items .po-hlist { margin-top: 6px; }
+table.po-items .po-vi { color: var(--text); }
 table.po-items .po-h { font-size: 12px; line-height: 1.5; }
 /* Columns dropdown */
 .col-pick { position: absolute; z-index: 60; width: 240px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.14); padding: 10px 12px; }

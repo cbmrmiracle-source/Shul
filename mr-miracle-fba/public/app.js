@@ -3103,12 +3103,13 @@ PAGES["purch-pos"] = async (el, params) => {
 };
 const round2c = (x) => Math.round(x * 100) / 100;
 
+const poHistOpen = new Set(); // PO lines whose previous orders are shown
 // Purchase order line columns. Which ones show is each user's own choice (Columns button, saved to their account).
 function poColumns(po, editable) {
   const ed = editable(), open = !["Closed", "Deleted", "Draft"].includes(po.status);
   const num = (i, k, key, step) => ed ? `<input class="w-num" data-l="${k}" data-k="${key}" type="number"${step ? ` step="${step}"` : ""} value="${i[key] ?? (key === "discount" || key === "extra_cost" ? 0 : "")}">` : null;
   return [
-    { k: "item", l: "Product / vendor item", fixed: 1, f: (i) => `${i.product ? `<a href="#/inv-products?id=${i.product_id}"><b>${esc(i.product)}</b></a>` : `<span class="badge warn">not linked</span>`}<div class="small faint">${esc(i.vendor_item_name || i.name || "")}</div>` },
+    { k: "item", l: "Product / vendor item", fixed: 1, f: (i) => `${i.product ? `<a href="#/inv-products?id=${i.product_id}"><b>${esc(i.product)}</b></a>` : `<span class="badge warn">not linked</span>`}<div class="small po-vi">${esc(i.vendor_item_name || i.name || "")}</div>` },
     { k: "qty", l: "Qty", n: 1, f: (i, k) => num(i, k, "qty") ?? fmtN(i.qty) },
     { k: "case_qty", l: "Case qty", n: 1, f: (i, k) => num(i, k, "case_qty") ?? fmtN(i.case_qty) },
     { k: "cases", l: "Cases", n: 1, f: (i, k) => i.case_qty > 0 ? (ed ? `<input class="w-num" data-cases="${k}" type="number" min="0" step="any" value="${Math.round(i.qty / i.case_qty * 1000) / 1000}" title="Number of cases — sets the quantity">` : fmtN(i.qty / i.case_qty, i.qty % i.case_qty ? 1 : 0)) : "—" },
@@ -3119,11 +3120,12 @@ function poColumns(po, editable) {
     { k: "total", l: "Line total", n: 1, f: (i) => `<b>${fmtC(i.qty * i.price - (i.discount || 0) + (i.extra_cost || 0))}</b>` },
     { k: "received", l: "Received", n: 1, f: (i) => `<span class="${i.received >= i.qty ? "good" : i.received ? "warn" : ""}">${fmtN(i.received)}</span>` },
     ...(canShip() ? [{ k: "receive", l: "Receive now", n: 1, f: (i) => i.received < i.qty && open ? `<input class="w-num" data-rcv="${i.id}" type="number" min="0" max="${i.qty - i.received}" placeholder="0">` : "" }] : []),
-    { k: "hist", l: "Previous orders", f: (i) => (i.history || []).length ? i.history.map((h) => {
+    { k: "hist", l: "Previous orders", f: (i, k) => !(i.history || []).length ? `<span class="faint small">none</span>`
+      : `<button class="sm" data-hist="${k}">${poHistOpen.has(i.id ?? `n${k}`) ? "Hide" : `Show (${i.history.length})`}</button>${poHistOpen.has(i.id ?? `n${k}`) ? `<div class="po-hlist">${i.history.map((h) => {
         const cs = h.caseQty > 0 ? `${fmtN(h.qty / h.caseQty, h.qty % h.caseQty ? 1 : 0)} cs` : `${fmtN(h.qty)} u`;
         const when = h.at ? new Date(h.at).toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit" }) : `PO ${h.po}`;
         return `<div class="po-h"><a href="#/purch-pos?id=${h.po}" title="PO ${h.po}${h.status ? " · " + esc(h.status) : ""}">${when}</a> <span class="faint">${esc(h.vendor || "")}</span> · ${cs} @ <b>${h.caseQty > 0 ? fmtC(h.caseQty * h.price) + "/cs" : fmtC(h.price) + "/u"}</b></div>`;
-      }).join("") : `<span class="faint small">none</span>` },
+      }).join("")}</div>` : ""}` },
     { k: "del", l: "", fixed: 1, f: (i, k) => ed && !i.received ? `<button class="sm danger" data-del="${k}">×</button>` : "" },
   ];
 }
@@ -3230,6 +3232,11 @@ async function poPage(el, id) {
     });
     $$("[data-l]").forEach((inp) => inp.onchange = () => { const it = po.items[Number(inp.dataset.l)]; it[inp.dataset.k] = inp.value === "" ? null : Number(inp.value); const y = window.scrollY; draw(); window.scrollTo(0, y); toast("Changed — press Save to keep it"); });
     $$("[data-del]").forEach((b) => b.onclick = () => { po.items.splice(Number(b.dataset.del), 1); save(); });
+    $$("[data-hist]").forEach((b) => b.onclick = () => {
+      const k = Number(b.dataset.hist), key = po.items[k].id ?? `n${k}`;
+      if (poHistOpen.has(key)) poHistOpen.delete(key); else poHistOpen.add(key);
+      const y = window.scrollY; draw(); window.scrollTo(0, y);
+    });
     if ($("#addl")) $("#addl").onclick = () => {
       const m = modal(`<h2>Add item</h2>
         <div class="row" style="gap:8px"><input id="as" placeholder="Search product, vendor item or code" style="flex:1" autocomplete="off"><button id="anew">+ New vendor item</button></div>
