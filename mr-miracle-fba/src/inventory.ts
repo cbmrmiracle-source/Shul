@@ -71,17 +71,27 @@ export function productStats(S: Store, onlyId?: number) {
   }
   // reserved: units in shipments that are still being worked on (draft plans, or Amazon status WORKING) and not deducted yet
   const deducted = new Set(S.all(`SELECT ref FROM ship_deductions`).map((x) => x.ref));
+  // which shipments make up "In shipments" (product page lists them)
+  const resBy = new Map<number, Map<string, any>>();
+  const addRes = (pid: number, ref: string, info: any, sku: string, qty: number, per: number) => {
+    add(reserved, pid, qty * per);
+    if (!resBy.has(pid)) resBy.set(pid, new Map());
+    const m = resBy.get(pid)!; const r = m.get(ref) || { ref, ...info, units: 0, lines: [] }; r.units += qty * per; r.lines.push({ sku, qty, per }); m.set(ref, r);
+  };
   const fbaByPlan = new Map<number, string[]>();
-  for (const f of S.all(`SELECT shipment_id, plan_id, status, items_json FROM fba_shipments`)) {
+  for (const f of S.all(`SELECT shipment_id, plan_id, status, name, items_json FROM fba_shipments`)) {
     if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push(String(f.status || "").toUpperCase()); continue; }
     if (String(f.status || "").toUpperCase() !== "WORKING" || deducted.has(f.shipment_id)) continue;
-    for (const it of JSON.parse(f.items_json || "[]")) for (const m of bySku.get(it.sku) || []) add(reserved, m.product_id, (it.shipped || 0) * m.qty);
+    for (const it of JSON.parse(f.items_json || "[]")) for (const m of bySku.get(it.sku) || [])
+      addRes(m.product_id, f.shipment_id, { name: f.name || "", status: f.status, link: `#/shipping?fba=${encodeURIComponent(f.shipment_id)}` }, it.sku, it.shipped || 0, m.qty);
   }
-  for (const p of S.all(`SELECT id FROM ship_plans WHERE status NOT IN ('cancelled')`)) {
+  for (const p of S.all(`SELECT id, name, status, created_at, inbound_plan_id FROM ship_plans WHERE status NOT IN ('cancelled')`)) {
     if (deducted.has(`PLAN-${p.id}`)) continue;
     const st = fbaByPlan.get(p.id);
     if (st && st.length && !st.includes("WORKING")) continue; // already shipped / closed at Amazon
-    for (const it of S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, p.id)) for (const m of bySku.get(it.sku) || []) add(reserved, m.product_id, it.qty * m.qty);
+    const info = { name: p.name || `Plan ${p.id}`, status: st?.length ? st.join("/") : p.status, plan: true, inAmazon: !!p.inbound_plan_id, created: p.created_at, link: `#/shipping?id=${p.id}` };
+    for (const it of S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, p.id)) for (const m of bySku.get(it.sku) || [])
+      addRes(m.product_id, `PLAN-${p.id}`, info, it.sku, it.qty, m.qty);
   }
   for (const m of maps) { if (!skus.has(m.product_id)) skus.set(m.product_id, []); skus.get(m.product_id)!.push(m.sku); }
   const asinOf = new Map(S.all(`SELECT sku, asin FROM products WHERE asin IS NOT NULL`).map((r) => [r.sku, r.asin]));
@@ -99,7 +109,7 @@ export function productStats(S: Store, onlyId?: number) {
     let suggested = Math.ceil(daily * cover - (oh + ib + fb));
     if (suggested > 0 && v && n(v.case_qty) > 1 && /up|yes/i.test(v.rounding || "")) suggested = Math.ceil(suggested / n(v.case_qty)) * n(v.case_qty);
     return {
-      ...p, onHand: oh, reserved: rs, free: oh - rs, available: oh - rs, inbound: ib, fba: fb, total: oh + ib + fb,
+      ...p, onHand: oh, reserved: rs, ...(onlyId ? { reservedBy: [...(resBy.get(p.id)?.values() || [])].sort((a, b) => b.units - a.units) } : {}), free: oh - rs, available: oh - rs, inbound: ib, fba: fb, total: oh + ib + fb,
       value: round2(oh * (p.avg_cost || 0)), totalValue: round2((oh + ib + fb) * (p.avg_cost || 0)),
       sold7: Math.round(a), sold14: Math.round(b), sold30: Math.round(c), perDay: round2(daily), coverDays: cover,
       suggested: daily ? suggested : Math.min(0, suggested), skus: skus.get(p.id) || [], asins: [...new Set((skus.get(p.id) || []).map((k) => asinOf.get(k)).filter(Boolean))],

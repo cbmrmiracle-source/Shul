@@ -2713,15 +2713,22 @@ async function invProductPage(el, id) {
   const d = await GET(`/inv/products/${id}`);
   const p = d.product;
   el.innerHTML = header(esc(p.name), esc(p.title || ""), `<a class="btn" href="#/inv-products">← Products</a>${canEdit() ? `<button id="edit">Edit</button>` : ""}${canShip() ? `<button id="adj">Adjust stock</button><button id="xfer">Transfer</button>` : ""}`) + `
-    <div class="grid" style="margin-bottom:16px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">${kpi("Warehouse", fmtN(p.onHand), fmtC(p.value))}${kpi("In shipments", fmtN(p.reserved), "reserved, not deducted yet")}${kpi("Available", fmtN(p.free), fmtC(p.free * (p.avg_cost || 0)))}${kpi("Inbound", fmtN(p.inbound), "on open POs")}
+    <div class="grid" style="margin-bottom:16px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">${kpi("Warehouse", fmtN(p.onHand), fmtC(p.value))}${kpi("In shipments", fmtN(p.reserved), p.reservedBy?.length ? `<a href="javascript:void 0" onclick="document.getElementById('resv').scrollIntoView({behavior:'smooth'})">${p.reservedBy.length} shipment${p.reservedBy.length === 1 ? "" : "s"} — see list ↓</a>` : "reserved, not deducted yet")}${kpi("Available", fmtN(p.free), fmtC(p.free * (p.avg_cost || 0)))}${kpi("Inbound", fmtN(p.inbound), "on open POs")}
       ${kpi("FBA", fmtN(p.fba), "via mapped SKUs")}${kpi("Avg cost", fmtC(p.avg_cost), `total value ${fmtC(p.totalValue)}`)}${kpi("Restock", fmtN(p.suggested), `${fmtN(p.perDay, 1)}/day · ${p.coverDays} days cover`)}</div>
     <div class="grid g2">
       <div class="card flush"><div class="card-h"><h2>Stock by warehouse</h2></div><div id="st"></div></div>
       <div class="card flush"><div class="card-h"><h2>Mapped SKUs</h2><a class="small" href="#/inv-skus">Edit on SKUs page →</a></div><div id="mp"></div></div></div>
     <div class="card flush"><div class="card-h"><h2>Vendors</h2>${canEdit() ? `<button class="sm" id="addvi">+ Vendor item</button>` : ""}</div><div id="vi"></div></div>
+    ${p.reservedBy?.length ? `<div class="card flush" id="resv"><div class="card-h"><h2>In shipments (${fmtN(p.reserved)})</h2><span class="small muted">not deducted yet — deduct or cancel a shipment to free these units</span></div><div id="rs"></div></div>` : ""}
     ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders (${d.openPos.length})</h2></div><div id="op"></div></div>` : ""}
     ${d.pastPos?.length ? `<div class="card flush"><div class="card-h"><h2>Past purchase orders (${d.pastPos.length})</h2><span class="small muted">newest first</span></div><div id="pp"></div></div>` : ""}
     <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>`;
+  if (p.reservedBy?.length) table($("#rs"), [
+    { k: "name", l: "Shipment", f: (r) => `<a href="${r.link}"><b>${esc(r.plan ? r.name : r.ref)}</b></a>${r.plan ? ` <span class="badge brand">MrM System</span>` : ""}<div class="small faint">${esc(r.plan ? `${r.ref}${r.created ? " · created " + new Date(r.created).toISOString().slice(0, 10) : ""}${r.inAmazon ? "" : " · never sent to Amazon"}` : r.name)}</div>` },
+    { k: "status", l: "Status", f: (r) => `<span class="badge">${esc(String(r.status || "").toUpperCase())}</span>` },
+    { k: "lines", l: "SKUs", noSort: 1, f: (r) => r.lines.map((l) => `<div class="small"><span class="mono">${esc(l.sku)}</span> × ${fmtN(l.qty)}${l.per !== 1 ? ` <span class="faint">(${fmtN(l.per)} units each)</span>` : ""}</div>`).join("") },
+    { k: "units", l: "Units", n: 1, f: (r) => `<b>${fmtN(r.units)}</b>` },
+  ], p.reservedBy, { tall: false });
   table($("#st"), [{ k: "name", l: "Warehouse" }, { k: "qty", l: "Units", n: 1, f: (s) => `<b>${fmtN(s.qty)}</b>` }, { k: "v", l: "Value", n: 1, f: (s) => fmtC(s.qty * (p.avg_cost || 0)), noSort: 1 }], d.stock, { tall: false });
   table($("#mp"), [{ k: "sku", l: "SKU", f: (m) => `<span class="mono small">${esc(m.sku)}</span><div class="small faint">${esc(m.asin || "")}</div>` }, { k: "qty", l: "Units per SKU", n: 1, f: (m) => `<b>${fmtN(m.qty)}</b>` },
     { k: "fba", l: "FBA units", n: 1, f: (m) => fmtN(m.fba) }, { k: "status", l: "Status", f: (m) => `<span class="small">${esc(m.status || "")}</span>` }], d.mappings, { tall: false, empty: "Not mapped to any SKU yet." });
