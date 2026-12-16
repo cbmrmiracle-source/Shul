@@ -3103,12 +3103,69 @@ PAGES["purch-pos"] = async (el, params) => {
 };
 const round2c = (x) => Math.round(x * 100) / 100;
 
+// Purchase order line columns. Which ones show is each user's own choice (Columns button, saved to their account).
+function poColumns(po, editable) {
+  const ed = editable(), open = !["Closed", "Deleted", "Draft"].includes(po.status);
+  const num = (i, k, key, step) => ed ? `<input class="w-num" data-l="${k}" data-k="${key}" type="number"${step ? ` step="${step}"` : ""} value="${i[key] ?? (key === "discount" || key === "extra_cost" ? 0 : "")}">` : null;
+  return [
+    { k: "item", l: "Product / vendor item", fixed: 1, f: (i) => `${i.product ? `<a href="#/inv-products?id=${i.product_id}"><b>${esc(i.product)}</b></a>` : `<span class="badge warn">not linked</span>`}<div class="small faint">${esc(i.vendor_item_name || i.name || "")}</div>` },
+    { k: "qty", l: "Qty", n: 1, f: (i, k) => num(i, k, "qty") ?? fmtN(i.qty) },
+    { k: "case_qty", l: "Case qty", n: 1, f: (i, k) => num(i, k, "case_qty") ?? fmtN(i.case_qty) },
+    { k: "cases", l: "Cases", n: 1, f: (i, k) => i.case_qty > 0 ? (ed ? `<input class="w-num" data-cases="${k}" type="number" min="0" step="any" value="${Math.round(i.qty / i.case_qty * 1000) / 1000}" title="Number of cases — sets the quantity">` : fmtN(i.qty / i.case_qty, i.qty % i.case_qty ? 1 : 0)) : "—" },
+    { k: "price", l: "Price / unit", n: 1, f: (i, k) => num(i, k, "price", "0.0001") ?? fmtC(i.price) },
+    { k: "case_cost", l: "Cost / case", n: 1, f: (i, k) => i.case_qty > 0 ? (ed ? `<input class="w-num" data-cc="${k}" type="number" step="0.01" value="${Math.round(i.case_qty * i.price * 10000) / 10000}" title="Cost per case — changes the unit price">` : `<b>${fmtC(i.case_qty * i.price)}</b>`) : "—" },
+    { k: "discount", l: "Discount $", n: 1, f: (i, k) => num(i, k, "discount", "0.01") ?? fmtC(i.discount) },
+    { k: "extra", l: "Extra $", n: 1, f: (i, k) => num(i, k, "extra_cost", "0.01") ?? fmtC(i.extra_cost) },
+    { k: "total", l: "Line total", n: 1, f: (i) => `<b>${fmtC(i.qty * i.price - (i.discount || 0) + (i.extra_cost || 0))}</b>` },
+    { k: "received", l: "Received", n: 1, f: (i) => `<span class="${i.received >= i.qty ? "good" : i.received ? "warn" : ""}">${fmtN(i.received)}</span>` },
+    ...(canShip() ? [{ k: "receive", l: "Receive now", n: 1, f: (i) => i.received < i.qty && open ? `<input class="w-num" data-rcv="${i.id}" type="number" min="0" max="${i.qty - i.received}" placeholder="0">` : "" }] : []),
+    { k: "hist", l: "Previous orders", f: (i) => (i.history || []).length ? i.history.map((h) => {
+        const cs = h.caseQty > 0 ? `${fmtN(h.qty / h.caseQty, h.qty % h.caseQty ? 1 : 0)} cs` : `${fmtN(h.qty)} u`;
+        const when = h.at ? new Date(h.at).toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit" }) : `PO ${h.po}`;
+        return `<div class="po-h"><a href="#/purch-pos?id=${h.po}" title="PO ${h.po}${h.status ? " · " + esc(h.status) : ""}">${when}</a> <span class="faint">${esc(h.vendor || "")}</span> · ${cs} @ <b>${h.caseQty > 0 ? fmtC(h.caseQty * h.price) + "/cs" : fmtC(h.price) + "/u"}</b></div>`;
+      }).join("") : `<span class="faint small">none</span>` },
+    { k: "del", l: "", fixed: 1, f: (i, k) => ed && !i.received ? `<button class="sm danger" data-del="${k}">×</button>` : "" },
+  ];
+}
+
+// "Columns" dropdown: tick the columns to show; saved per user under prefs[key] as the list of hidden column keys.
+function columnPicker(btn, cols, key, redraw) {
+  const prev = document.querySelector(".col-pick");
+  if (prev) { prev.dispatchEvent(new Event("close")); if (prev.dataset.key === key) return; }
+  const hidden = new Set(state.me.prefs?.[key] || []);
+  const box = document.createElement("div");
+  box.className = "col-pick"; box.dataset.key = key;
+  box.innerHTML = `<div class="row between"><b>Columns</b><a href="javascript:void 0" class="small" data-reset>Reset</a></div>
+    <input type="search" placeholder="Search" data-q>
+    <div class="col-pick-list">${cols.map((c) => `<label class="chk" data-name="${esc(c.l.toLowerCase())}"><input type="checkbox" data-c="${c.k}" ${hidden.has(c.k) ? "" : "checked"}> ${esc(c.l)}</label>`).join("")}</div>`;
+  document.body.appendChild(box);
+  const r = btn.getBoundingClientRect();
+  box.style.top = `${r.bottom + window.scrollY + 4}px`;
+  box.style.left = `${Math.max(8, Math.min(r.right + window.scrollX - 240, window.scrollX + document.documentElement.clientWidth - 248))}px`;
+  const save = async () => {
+    state.me.prefs = { ...(state.me.prefs || {}), [key]: [...hidden] };
+    redraw();
+    try { await api("PUT", "/me/prefs", { [key]: [...hidden] }); } catch (e) { toast(e.message, true); }
+  };
+  box.querySelectorAll("[data-c]").forEach((x) => x.onchange = () => { if (x.checked) hidden.delete(x.dataset.c); else hidden.add(x.dataset.c); save(); });
+  box.querySelector("[data-reset]").onclick = () => { hidden.clear(); box.querySelectorAll("[data-c]").forEach((x) => x.checked = true); save(); };
+  box.querySelector("[data-q]").oninput = (e) => { const t = e.target.value.toLowerCase().trim(); box.querySelectorAll("[data-name]").forEach((l) => l.style.display = !t || l.dataset.name.includes(t) ? "" : "none"); };
+  setTimeout(() => box.querySelector("[data-q]").focus(), 30);
+  const close = () => { box.parentNode && box.parentNode.removeChild(box); document.removeEventListener("mousedown", away); window.removeEventListener("hashchange", close); };
+  const away = (e) => { if (!box.contains(e.target) && !btn.contains(e.target)) close(); };
+  box.addEventListener("close", close);
+  document.addEventListener("mousedown", away);
+  window.addEventListener("hashchange", close);
+}
+
 async function poPage(el, id) {
   let po = await GET(`/purch/pos/${id}`);
   const editable = () => canEdit() && !["Closed", "Deleted"].includes(po.status);
   const draw = () => {
     const lines = po.items;
     const left = lines.reduce((a, i) => a + Math.max(0, i.qty - (i.received || 0)), 0);
+    const hidden = new Set(state.me.prefs?.poCols || []);
+    const cols = poColumns(po, editable).filter((c) => c.fixed || !hidden.has(c.k));
     el.innerHTML = header(`PO ${po.id} · ${esc(po.vendor_name || "")}`, `<span class="badge ${PO_BADGE[po.status] || ""}">${esc(po.status)}</span> · created ${po.created_at ? new Date(po.created_at).toLocaleDateString("en-US") : ""} by ${esc(po.submitted_by || "")}${po.imported ? ' · <span class="faint">imported from 9Yard</span>' : ""}`,
       `<a class="btn" href="#/purch-pos">← Purchase orders</a><button id="print">Print / PDF</button><button id="csv">Export CSV</button>${canShip() && left > 0 && !["Closed", "Deleted", "Draft"].includes(po.status) && lines.length ? `<button class="primary" id="rall">Receive… (${fmtN(left)} to come)</button>` : ""}`) + `
       ${po.imported && !lines.length ? `<div class="banner info"><div class="txt">This PO came from 9Yard's PO list, which has totals but no line items. Add the lines below (or upload 9Yard's PO items export on the Purchase orders page) before receiving.</div></div>` : ""}
@@ -3126,20 +3183,9 @@ async function poPage(el, id) {
         <div class="row between" style="margin-top:10px"><div class="row small" style="gap:18px"><span>Items <b>${fmtC(po.items_cost)}</b></span><span>+ shipping ${fmtC(po.shipping_cost)} + other ${fmtC(po.other_cost)} − discount ${fmtC(po.discount)}</span>
           <span>= <b style="font-size:15px">${fmtC(po.subtotal)}</b></span><span>Paid ${fmtC(po.amount_paid)} · Balance <b>${fmtC((po.subtotal || 0) - (po.amount_paid || 0))}</b></span><span>Received value <b>${fmtC(po.received_value)}</b></span></div>
           ${canEdit() ? `<button class="primary" id="hsave">Save</button>` : ""}</div></div>
-      <div class="card flush"><div class="card-h"><h2>Items (${lines.length})</h2>${editable() ? `<button class="sm" id="addl">+ Add item</button>` : ""}</div>
-        <div class="tbl-wrap"><table class="t"><thead><tr><th>Product / vendor item</th><th class="n">Qty</th><th class="n">Case qty</th><th class="n">Cases</th><th class="n">Price / unit</th><th class="n">Cost / case</th><th class="n">Discount $</th><th class="n">Extra $</th><th class="n">Line total</th><th class="n">Received</th>${canShip() ? '<th class="n">Receive now</th>' : ""}<th></th></tr></thead><tbody>
-        ${lines.map((i, k) => `<tr><td>${i.product ? `<a href="#/inv-products?id=${i.product_id}"><b>${esc(i.product)}</b></a>` : `<span class="badge warn">not linked</span>`}<div class="small faint">${esc(i.vendor_item_name || i.name || "")}</div></td>
-          <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="qty" type="number" value="${i.qty}">` : fmtN(i.qty)}</td>
-          <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="case_qty" type="number" value="${i.case_qty ?? ""}">` : fmtN(i.case_qty)}</td>
-          <td class="n">${i.case_qty > 0 ? (editable() ? `<input class="w-num" data-cases="${k}" type="number" min="0" step="any" value="${Math.round(i.qty / i.case_qty * 1000) / 1000}" title="Number of cases — sets the quantity">` : fmtN(i.qty / i.case_qty, i.qty % i.case_qty ? 1 : 0)) : "—"}</td>
-          <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="price" type="number" step="0.0001" value="${i.price}">` : fmtC(i.price)}</td>
-          <td class="n">${i.case_qty > 0 ? (editable() ? `<input class="w-num" data-cc="${k}" type="number" step="0.01" value="${Math.round(i.case_qty * i.price * 10000) / 10000}" title="Cost per case — changes the unit price">` : `<b>${fmtC(i.case_qty * i.price)}</b>`) : "—"}</td>
-          <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="discount" type="number" step="0.01" value="${i.discount || 0}">` : fmtC(i.discount)}</td>
-          <td class="n">${editable() ? `<input class="w-num" data-l="${k}" data-k="extra_cost" type="number" step="0.01" value="${i.extra_cost || 0}">` : fmtC(i.extra_cost)}</td>
-          <td class="n"><b>${fmtC(i.qty * i.price - (i.discount || 0) + (i.extra_cost || 0))}</b></td>
-          <td class="n"><span class="${i.received >= i.qty ? "good" : i.received ? "warn" : ""}">${fmtN(i.received)}</span></td>
-          ${canShip() ? `<td class="n">${i.received < i.qty && !["Closed", "Deleted", "Draft"].includes(po.status) ? `<input class="w-num" data-rcv="${i.id}" type="number" min="0" max="${i.qty - i.received}" placeholder="0">` : ""}</td>` : ""}
-          <td>${editable() && !i.received ? `<button class="sm danger" data-del="${k}">×</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="12" class="empty">No items yet.</td></tr>`}
+      <div class="card flush"><div class="card-h"><h2>Items (${lines.length})</h2><div class="row" style="gap:8px"><button class="sm" id="pocols" title="Choose the columns you see">▦ Columns</button>${editable() ? `<button class="sm" id="addl">+ Add item</button>` : ""}</div></div>
+        <div class="tbl-wrap"><table class="t po-items"><thead><tr>${cols.map((c) => `<th class="${c.n ? "n" : ""}">${c.l}</th>`).join("")}</tr></thead><tbody>
+        ${lines.map((i, k) => `<tr>${cols.map((c) => `<td class="${c.n ? "n" : ""}${c.k === "hist" ? " po-hist" : ""}">${c.f(i, k)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${cols.length}" class="empty">No items yet.</td></tr>`}
         </tbody></table></div>
         ${canShip() && lines.some((i) => i.received < i.qty) && !["Closed", "Deleted", "Draft"].includes(po.status) ? `<div class="row" style="padding:10px 14px;justify-content:flex-end"><button id="rsel">Receive entered quantities</button></div>` : ""}
         ${po.status === "Draft" && lines.length ? `<div class="small muted" style="padding:0 14px 12px">Set the status to Working or Inbound to start receiving.</div>` : ""}</div>
@@ -3169,6 +3215,7 @@ async function poPage(el, id) {
       } catch (e) { toast(e.message, true); }
     };
     if ($("#hsave")) $("#hsave").onclick = () => save();
+    $("#pocols").onclick = (ev) => columnPicker(ev.currentTarget, poColumns(po, editable).filter((c) => !c.fixed), "poCols", () => { const y = window.scrollY; draw(); window.scrollTo(0, y); });
     $$("[data-cases]").forEach((inp) => inp.onchange = () => {
       const it = po.items[Number(inp.dataset.cases)];
       if (!(it.case_qty > 0) || inp.value === "") return;

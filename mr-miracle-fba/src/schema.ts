@@ -153,4 +153,6 @@ export const MIGRATIONS: string[][] = [
     "UPDATE asin_records SET done=1, done_at=strftime('%s','now')*1000, done_by='import' WHERE source='sheet' AND reminder IS NOT NULL AND reminder < date('now')",
   ],
   ["CREATE TABLE IF NOT EXISTS scan_codes (code TEXT PRIMARY KEY, sku TEXT NOT NULL, created_by TEXT, created_at INTEGER)"],
+  // per-user screen settings (JSON object, e.g. which purchase order columns to show)
+  ["ALTER TABLE users ADD COLUMN prefs TEXT"],
 ];

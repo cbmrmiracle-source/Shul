@@ -326,6 +326,19 @@ export function getPo(S: Store, id: number) {
   need(po, "Purchase order not found.");
   const items = S.all(`SELECT i.*, p.name product, p.title, p.image, vi.vendor_item_name, vi.case_qty vi_case FROM po_items i
                        LEFT JOIN inv_products p ON p.id=i.product_id LEFT JOIN vendor_items vi ON vi.id=i.vendor_item_id WHERE i.po_id=? ORDER BY i.id`, id);
+  // last few orders of each product on other POs (any vendor), newest first
+  const hist = new Map<number, any[]>();
+  const pids = [...new Set(items.map((i) => i.product_id).filter(Boolean))];
+  if (pids.length) {
+    for (const r of S.all(`SELECT i.product_id, i.po_id, i.qty, i.case_qty, i.price, o.vendor_name, o.status, COALESCE(o.submitted_at, o.created_at) at
+                           FROM po_items i JOIN purchase_orders o ON o.id=i.po_id
+                           WHERE i.product_id IN (${pids.map(() => "?").join(",")}) AND i.po_id<>? AND o.status NOT IN ('Deleted','Draft')
+                           ORDER BY COALESCE(o.submitted_at, o.created_at) DESC, i.id DESC`, ...pids, id)) {
+      const l = hist.get(r.product_id) || [];
+      if (l.length < 5) { l.push({ po: r.po_id, vendor: r.vendor_name, at: r.at, qty: r.qty, caseQty: r.case_qty, price: r.price, status: r.status }); hist.set(r.product_id, l); }
+    }
+  }
+  for (const i of items) i.history = hist.get(i.product_id) || [];
   return { ...po, attachments: JSON.parse(po.attachments || "[]"), items };
 }
 

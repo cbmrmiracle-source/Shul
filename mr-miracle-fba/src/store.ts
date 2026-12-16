@@ -418,7 +418,16 @@ export class Store extends DurableObject {
     if (path === "/api/logout" && method === "POST") {
       return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": this.cookie("", 0) } });
     }
-    if (path === "/api/me") return { id: me.id, email: me.email, name: me.name, role: me.role, sections: userSections(me), features: { scan: scanEnabled(this) } };
+    if (path === "/api/me") return { id: me.id, email: me.email, name: me.name, role: me.role, sections: userSections(me), features: { scan: scanEnabled(this) }, prefs: JSON.parse(me.prefs || "{}") };
+    if (path === "/api/me/prefs" && method === "PUT") { // the user's own screen settings, any role
+      const b = await body();
+      const cur = JSON.parse(this.one(`SELECT prefs FROM users WHERE id=?`, me.id)?.prefs || "{}");
+      for (const [k, v] of Object.entries(b || {})) { if (v === null) delete cur[k]; else cur[k] = v; }
+      const json = JSON.stringify(cur);
+      if (json.length > 20000) throw new HttpError(400, "Too many settings.");
+      this.run(`UPDATE users SET prefs=? WHERE id=?`, json, me.id);
+      return { ok: true, prefs: cur };
+    }
     if (path === "/api/me/password" && method === "PUT") {
       const b = await body();
       const h = await hashPassword(b.current || "", me.salt);
