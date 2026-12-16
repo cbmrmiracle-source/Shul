@@ -2719,12 +2719,12 @@ async function invProductPage(el, id) {
       <div class="card flush"><div class="card-h"><h2>Stock by warehouse</h2></div><div id="st"></div></div>
       <div class="card flush"><div class="card-h"><h2>Mapped SKUs</h2><a class="small" href="#/inv-skus">Edit on SKUs page →</a></div><div id="mp"></div></div></div>
     <div class="card flush"><div class="card-h"><h2>Vendors</h2>${canEdit() ? `<button class="sm" id="addvi">+ Vendor item</button>` : ""}</div><div id="vi"></div></div>
-    ${p.reservedBy?.length ? `<div class="card flush" id="resv"><div class="card-h"><h2>In shipments (${fmtN(p.reserved)})</h2><span class="small muted">not deducted yet — deduct or cancel a shipment to free these units</span></div><div id="rs"></div></div>` : ""}
+    ${p.reservedBy?.length ? `<div class="card flush" id="resv"><div class="card-h"><h2>In shipments (${fmtN(p.reserved)})</h2><span class="small muted">shipments with an FBA ID, not deducted yet — deduct a shipment to take these units out</span></div><div id="rs"></div></div>` : ""}
     ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders (${d.openPos.length})</h2></div><div id="op"></div></div>` : ""}
     ${d.pastPos?.length ? `<div class="card flush"><div class="card-h"><h2>Past purchase orders (${d.pastPos.length})</h2><span class="small muted">newest first</span></div><div id="pp"></div></div>` : ""}
     <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>`;
   if (p.reservedBy?.length) table($("#rs"), [
-    { k: "name", l: "Shipment", f: (r) => `<a href="${r.link}"><b>${esc(r.plan ? r.name : r.ref)}</b></a>${r.plan ? ` <span class="badge brand">MrM System</span>` : ""}<div class="small faint">${esc(r.plan ? `${r.ref}${r.created ? " · created " + new Date(r.created).toISOString().slice(0, 10) : ""}${r.inAmazon ? "" : " · never sent to Amazon"}` : r.name)}</div>` },
+    { k: "name", l: "Shipment", f: (r) => `<a href="${r.link}"><b>${esc(r.plan ? r.name : r.ref)}</b></a>${r.plan ? ` <span class="badge brand">MrM System</span>` : ""}<div class="small faint">${esc(r.plan ? `${r.ref}${r.created ? " · created " + new Date(r.created).toISOString().slice(0, 10) : ""}` : r.name)}</div>` },
     { k: "status", l: "Status", f: (r) => `<span class="badge">${esc(String(r.status || "").toUpperCase())}</span>` },
     { k: "lines", l: "SKUs", noSort: 1, f: (r) => r.lines.map((l) => `<div class="small"><span class="mono">${esc(l.sku)}</span> × ${fmtN(l.qty)}${l.per !== 1 ? ` <span class="faint">(${fmtN(l.per)} units each)</span>` : ""}</div>`).join("") },
     { k: "units", l: "Units", n: 1, f: (r) => `<b>${fmtN(r.units)}</b>` },

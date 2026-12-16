@@ -69,7 +69,7 @@ export function productStats(S: Store, onlyId?: number) {
                          FROM sales_daily WHERE day > ? AND day <= ? GROUP BY sku`, addDays(y, -7), addDays(y, -14), addDays(y, -30), y)) {
     for (const m of bySku.get(r.sku) || []) { add(l7, m.product_id, r.a * m.qty); add(l14, m.product_id, r.b * m.qty); add(l30, m.product_id, r.c * m.qty); }
   }
-  // reserved: units in shipments that are still being worked on (draft plans, or Amazon status WORKING) and not deducted yet
+  // reserved ("In shipments"): units in shipments that have an FBA shipment ID and aren't deducted yet
   const deducted = new Set(S.all(`SELECT ref FROM ship_deductions`).map((x) => x.ref));
   // which shipments make up "In shipments" (product page lists them)
   const resBy = new Map<number, Map<string, any>>();
@@ -85,11 +85,16 @@ export function productStats(S: Store, onlyId?: number) {
     for (const it of JSON.parse(f.items_json || "[]")) for (const m of bySku.get(it.sku) || [])
       addRes(m.product_id, f.shipment_id, { name: f.name || "", status: f.status, link: `#/shipping?fba=${encodeURIComponent(f.shipment_id)}` }, it.sku, it.shipped || 0, m.qty);
   }
-  for (const p of S.all(`SELECT id, name, status, created_at, inbound_plan_id FROM ship_plans WHERE status NOT IN ('cancelled')`)) {
-    if (deducted.has(`PLAN-${p.id}`)) continue;
-    const st = fbaByPlan.get(p.id);
-    if (st && st.length && !st.includes("WORKING")) continue; // already shipped / closed at Amazon
-    const info = { name: p.name || `Plan ${p.id}`, status: st?.length ? st.join("/") : p.status, plan: true, inAmazon: !!p.inbound_plan_id, created: p.created_at, link: `#/shipping?id=${p.id}` };
+  // plans made here count only once Amazon gave them an FBA shipment ID, and until they're deducted
+  // (drafts and plans still looking for a warehouse hold nothing)
+  for (const p of S.all(`SELECT id, name, status, created_at, data FROM ship_plans WHERE status NOT IN ('cancelled','draft')`)) {
+    let d: any = {}; try { d = JSON.parse(p.data || "{}"); } catch { /* bad data */ }
+    const fbaIds: string[] = (d.shipments || []).map((x: any) => x.confirmationId).filter(Boolean);
+    if (!fbaIds.length) continue;
+    if (deducted.has(`PLAN-${p.id}`) || fbaIds.some((x) => deducted.has(x))) continue;
+    const st = fbaByPlan.get(p.id) || [];
+    if (st.length && st.every((x) => ["CANCELLED", "DELETED"].includes(x))) continue; // cancelled at Amazon
+    const info = { name: fbaIds.join(" + "), status: st.length ? st.join("/") : p.status, plan: true, created: p.created_at, link: `#/shipping?id=${p.id}` };
     for (const it of S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, p.id)) for (const m of bySku.get(it.sku) || [])
       addRes(m.product_id, `PLAN-${p.id}`, info, it.sku, it.qty, m.qty);
   }
