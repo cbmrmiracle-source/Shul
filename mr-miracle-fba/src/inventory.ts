@@ -53,6 +53,11 @@ export function move(S: Store, o: { productId: number; warehouseId: number; qty:
 }
 
 // ---------- product stats ----------
+/** FBA shipments the owner chose to leave out of the inventory numbers (until their date, inclusive). */
+export function ignoredShipments(S: Store): Set<string> {
+  return new Set(S.all(`SELECT shipment_id FROM fba_shipments WHERE ignore_until IS NOT NULL AND ignore_until >= ?`, S.salesToday()).map((r) => r.shipment_id));
+}
+
 /** SQL: units of an `inventory` row that are physically at Amazon (not still inbound). */
 export const IN_FBA = `(COALESCE(i.total,0) - COALESCE(i.inbound_working,0) - COALESCE(i.inbound_shipped,0) - COALESCE(i.inbound_receiving,0))`;
 
@@ -64,10 +69,12 @@ export function transitList(S: Store, onlyRef?: string) {
   const maps = new Map<string, { product_id: number; qty: number }[]>();
   for (const m of S.all(`SELECT sku, product_id, qty FROM inv_mappings`)) { if (!maps.has(m.sku)) maps.set(m.sku, []); maps.get(m.sku)!.push(m); }
   const out: any[] = [];
+  const ign = ignoredShipments(S);
   for (const d of S.all(`SELECT * FROM ship_deductions WHERE ${onlyRef ? "ref=?" : "cleared_at IS NULL"}`, ...(onlyRef ? [onlyRef] : []))) {
     const pm = d.ref.match(/^PLAN-(\d+)$/);
     const ships = pm ? S.all(`SELECT shipment_id, status, items_json FROM fba_shipments WHERE plan_id=?`, Number(pm[1]))
       : S.all(`SELECT shipment_id, status, items_json FROM fba_shipments WHERE shipment_id=?`, d.ref);
+    if (!onlyRef && ships.length && ships.every((s) => ign.has(s.shipment_id))) continue;
     const rec = new Map<number, number>();
     for (const s of ships) for (const it of JSON.parse(s.items_json || "[]")) for (const m of maps.get(it.sku) || [])
       rec.set(m.product_id, (rec.get(m.product_id) || 0) + (it.received || 0) * m.qty);
@@ -121,8 +128,9 @@ export function productStats(S: Store, onlyId?: number) {
     if (!resBy.has(pid)) resBy.set(pid, new Map());
     const m = resBy.get(pid)!; const r = m.get(ref) || { ref, ...info, units: 0, lines: [] }; r.units += qty * per; r.lines.push({ sku, qty, per }); m.set(ref, r);
   };
-  const fbaByPlan = new Map<number, string[]>();
+  const fbaByPlan = new Map<number, string[]>(), ignored = ignoredShipments(S);
   for (const f of S.all(`SELECT shipment_id, plan_id, status, name, items_json FROM fba_shipments`)) {
+    if (ignored.has(f.shipment_id)) { if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push("IGNORED"); } continue; }
     if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push(String(f.status || "").toUpperCase()); continue; }
     if (String(f.status || "").toUpperCase() !== "WORKING" || deducted.has(f.shipment_id)) continue;
     for (const it of JSON.parse(f.items_json || "[]")) for (const m of bySku.get(it.sku) || [])
@@ -136,7 +144,7 @@ export function productStats(S: Store, onlyId?: number) {
     if (!fbaIds.length) continue;
     if (deducted.has(`PLAN-${p.id}`) || fbaIds.some((x) => deducted.has(x))) continue;
     const st = fbaByPlan.get(p.id) || [];
-    if (st.length && st.every((x) => ["CANCELLED", "DELETED"].includes(x))) continue; // cancelled at Amazon
+    if (st.length && st.every((x) => ["CANCELLED", "DELETED", "IGNORED"].includes(x))) continue; // cancelled at Amazon, or ignored
     const info = { name: fbaIds.join(" + "), status: st.length ? st.join("/") : p.status, plan: true, created: p.created_at, link: `#/shipping?id=${p.id}` };
     for (const it of S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, p.id)) for (const m of bySku.get(it.sku) || [])
       addRes(m.product_id, `PLAN-${p.id}`, info, it.sku, it.qty, m.qty);

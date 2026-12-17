@@ -157,4 +157,6 @@ export const MIGRATIONS: string[][] = [
   ["ALTER TABLE users ADD COLUMN prefs TEXT"],
   // "in transit to FBA" can be cleared by hand (over/under received shipments)
   ["ALTER TABLE ship_deductions ADD COLUMN cleared_at INTEGER", "ALTER TABLE ship_deductions ADD COLUMN cleared_by TEXT"],
+  // "ignore in inventory until": e.g. stock going straight from the vendor to Amazon, already counted on its PO
+  ["ALTER TABLE fba_shipments ADD COLUMN ignore_until TEXT", "ALTER TABLE fba_shipments ADD COLUMN ignore_note TEXT", "ALTER TABLE fba_shipments ADD COLUMN ignore_by TEXT"],
 ];

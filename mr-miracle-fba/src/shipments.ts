@@ -148,6 +148,7 @@ export function shipmentList(S: Store) {
       created: s.created_day || (s.first_seen ? new Date(s.first_seen).toISOString().slice(0, 10) : null), updatedAt: s.updated_at,
       value: items.reduce((a: number, x: any) => a + (x.price || 0) * x.shipped, 0), boxSource: s.box_source, labelPrep: s.label_prep, items,
       deducted: (s.plan_id ? deducted.get(`PLAN-${s.plan_id}`) : null) || deducted.get(s.shipment_id) || null,
+      ignore: s.ignore_until && s.ignore_until >= S.salesToday() ? { until: s.ignore_until, note: s.ignore_note || "", by: s.ignore_by || "" } : null,
     });
   }
   // plans that don't have an Amazon shipment yet (drafts, looking for warehouse, …)

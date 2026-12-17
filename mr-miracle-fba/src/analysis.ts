@@ -263,6 +263,19 @@ export function inventoryRows(S: Store) {
   const costs = costMap(S);
   const today0 = S.salesToday();
   const errs = new Map<string, number>(S.all(`SELECT sku, SUM(qty) n FROM inv_errors WHERE end_day >= ? AND (start_day IS NULL OR start_day <= ?) GROUP BY sku`, today0, today0).map((r) => [r.sku, r.n]));
+  // shipments set to "ignore in inventory": their units come out of Amazon's inbound numbers
+  const ign = new Map<string, { created: number; shipped: number; receiving: number }>();
+  for (const f of S.all(`SELECT status, items_json FROM fba_shipments WHERE ignore_until IS NOT NULL AND ignore_until >= ?`, today0)) {
+    const st = String(f.status || "").toUpperCase();
+    const bucket = st === "WORKING" ? "created" : st === "RECEIVING" ? "receiving" : ["SHIPPED", "IN_TRANSIT", "DELIVERED", "CHECKED_IN"].includes(st) ? "shipped" : null;
+    if (!bucket) continue;
+    for (const it of JSON.parse(f.items_json || "[]")) {
+      const left = Math.max(0, (it.shipped || 0) - (it.received || 0));
+      if (!left) continue;
+      const g = ign.get(it.sku) || { created: 0, shipped: 0, receiving: 0 };
+      (g as any)[bucket] += left; ign.set(it.sku, g);
+    }
+  }
   const rows = S.all(`SELECT p.sku, p.asin, p.fnsku, p.title, p.image, p.price, p.status, p.discontinued, p.direct_fba, p.errors, p.cogs,
         COALESCE(p.is_mrm, p.mrm_auto, 0) mrm, i.fulfillable, i.reserved, i.fc_transfer, i.inbound_working, i.inbound_shipped,
         i.inbound_receiving, i.unfulfillable, i.researching, i.updated_at inv_at, o.we_have_bb, o.bb_price, o.ts offers_at,
@@ -273,7 +286,10 @@ export function inventoryRows(S: Store) {
     const s = sales.get(r.sku) || { l7: 0, l14: 0, l30: 0 };
     const sellable = r.fulfillable || 0, reserved = r.reserved || 0;
     const total = sellable + reserved;
-    const shipped = r.inbound_shipped || 0, receiving = r.inbound_receiving || 0, created = r.inbound_working || 0, unful = r.unfulfillable || 0;
+    const ig = ign.get(r.sku);
+    const shipped = Math.max(0, (r.inbound_shipped || 0) - (ig?.shipped || 0)), receiving = Math.max(0, (r.inbound_receiving || 0) - (ig?.receiving || 0));
+    const created = Math.max(0, (r.inbound_working || 0) - (ig?.created || 0)), unful = r.unfulfillable || 0;
+    const ignoredUnits = ig ? ig.created + ig.shipped + ig.receiving : 0;
     const errors = errs.get(r.sku) || 0;
     const weighted = (s.l7 * 4 + s.l14 * 2 + s.l30) / 3;
     const avg30 = r.discontinued ? 0 : Math.max(s.l30, weighted);
@@ -299,7 +315,7 @@ export function inventoryRows(S: Store) {
     return {
       sku: r.sku, asin: r.asin, fnsku: r.fnsku, title: r.title, image: r.image, mrm: r.mrm, price: r.price, status: r.status,
       discontinued: !!r.discontinued, directFba: !!r.direct_fba, errors,
-      total, fulfillable: sellable, reserved, shipped, receiving, unfulfillable: unful, shipmentCreated: created, fcTransfer: r.fc_transfer || 0,
+      total, fulfillable: sellable, reserved, shipped, receiving, unfulfillable: unful, shipmentCreated: created, fcTransfer: r.fc_transfer || 0, ignoredUnits,
       l7: s.l7, l14: s.l14, l30: s.l30, avg30: Math.round(avg30), daysSellable, daysReserve, daysShipped, toShip,
       buyBox: r.offers_at ? (r.we_have_bb ? "won" : "lost") : null, bbPrice: r.bb_price, unitProfit,
       lowInvFee: r.low_inv_applied || "", health: r.health || "", state, invAt: r.inv_at,

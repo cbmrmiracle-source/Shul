@@ -828,6 +828,12 @@ export class Store extends DurableObject {
     if (fm && method === "PUT") {
       const b = await body();
       if (b.note !== undefined) this.run(`UPDATE fba_shipments SET note=? WHERE shipment_id=?`, String(b.note).slice(0, 2000), fm[1]);
+      if (b.ignoreUntil !== undefined) { // "" / null stops ignoring; "forever" = until turned off
+        const until = !b.ignoreUntil ? null : b.ignoreUntil === "forever" ? "9999-12-31" : String(b.ignoreUntil).slice(0, 10);
+        if (until && !/^\d{4}-\d{2}-\d{2}$/.test(until)) throw new HttpError(400, "Pick a date.");
+        this.run(`UPDATE fba_shipments SET ignore_until=?, ignore_note=?, ignore_by=? WHERE shipment_id=?`, until, until ? String(b.ignoreNote || "").slice(0, 500) : null, until ? who : null, fm[1]);
+        this.audit(who, "ship.ignore", { id: fm[1], until });
+      }
       if (b.shippingCost !== undefined) this.run(`UPDATE fba_shipments SET shipping_cost=? WHERE shipment_id=?`, b.shippingCost === "" || b.shippingCost === null ? null : Number(b.shippingCost), fm[1]);
       return { ok: true };
     }

@@ -1560,7 +1560,7 @@ PAGES.shipping = async (el, params) => {
           const link = r.planId ? `#/shipping?id=${r.planId}` : `#/shipping?fba=${encodeURIComponent(r.id)}`;
           return `<tr class="${openRows.has(r.id) ? "open" : ""} ${r.planId ? "made-here" : ""}"><td><input type="checkbox" data-s="${esc(r.id)}" ${sel.has(r.id) ? "checked" : ""}></td>
             <td><button class="sm" data-x="${esc(r.id)}" title="Show SKUs">${openRows.has(r.id) ? "▾" : "▸"}</button></td>
-            <td><a href="${link}"><b class="mono">${esc(r.kind === "plan" ? (r.name || r.id) : r.id)}</b></a>${r.planId ? ` <span class="badge brand" title="Created in the Mr Miracle FBA System">MrM System</span>` : ""}${r.deducted ? ` <span class="badge good" title="Deducted ${fmtN(r.deducted.units)} units (${fmtC(r.deducted.value)}) from ${esc(r.deducted.warehouse || "")}">Deducted</span>` : ""}<div class="small faint" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.kind === "plan" ? "Draft · " + (r.created || "") : r.name)}</div></td>
+            <td><a href="${link}"><b class="mono">${esc(r.kind === "plan" ? (r.name || r.id) : r.id)}</b></a>${r.planId ? ` <span class="badge brand" title="Created in the Mr Miracle FBA System">MrM System</span>` : ""}${r.ignore ? ` <span class="badge" title="Left out of inventory numbers${r.ignore.note ? ": " + esc(r.ignore.note) : ""}">Ignored${r.ignore.until >= "9999" ? "" : " until " + esc(r.ignore.until)}</span>` : ""}${r.deducted ? ` <span class="badge good" title="Deducted ${fmtN(r.deducted.units)} units (${fmtC(r.deducted.value)}) from ${esc(r.deducted.warehouse || "")}">Deducted</span>` : ""}<div class="small faint" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.kind === "plan" ? "Draft · " + (r.created || "") : r.name)}</div></td>
             <td class="n">${fmtN(r.skus)}</td><td class="n">${fmtN(r.units)}</td>
             <td class="small">${r.from ? `<span class="faint">${esc(r.from.split(",")[0])} »</span> ` : ""}<b>${esc(r.destination || "—")}</b></td>
             <td><span class="badge ${ST_BADGE[r.status] || ""}">${esc(stLabel(r))}</span></td>
@@ -1646,7 +1646,8 @@ async function fbaShipmentPage(el, sid) {
   catch (e) { el.innerHTML = header(esc(sid)) + `<div class="banner bad"><div class="txt">${esc(e.message)}</div></div><a class="btn" href="#/shipping">← All shipments</a>`; return; }
   const pct = r.units ? Math.round(r.received / r.units * 1000) / 10 : 0;
   el.innerHTML = header(esc(r.id), `${esc(r.name)} · <span class="badge ${ST_BADGE[r.status] || ""}">${esc(stLabel(r))}</span>`,
-    `<a class="btn" href="#/shipping">← All shipments</a>${canShip() ? `<button id="note">Note</button><button id="cost">Shipping cost</button>` : ""}<button id="ul">FNSKU labels (Letter)</button>`) + `
+    `<a class="btn" href="#/shipping">← All shipments</a>${canShip() ? `<button id="note">Note</button><button id="cost">Shipping cost</button><button id="ign">${r.ignore ? "Ignored in inventory…" : "Ignore in inventory…"}</button>` : ""}<button id="ul">FNSKU labels (Letter)</button>`) + `
+    ${r.ignore ? `<div class="banner info"><div class="txt"><b>Ignored in inventory ${r.ignore.until >= "9999" ? "until turned off" : `until ${esc(r.ignore.until)}`}</b> — its units aren't counted as reserved, in transit or inbound on the product pages and Inventory status${r.ignore.note ? ` · ${esc(r.ignore.note)}` : ""}${r.ignore.by ? ` <span class="faint">(${esc(r.ignore.by)})</span>` : ""}</div></div>` : ""}
     <div class="card sumbar"><div class="sumgrid">
       <div><div class="sm-k">Shipment ID</div><div class="sm-v mono">${esc(r.id)}</div><div class="sm-k">Shipment name</div><div class="sm-v">${esc(r.name)}</div><div class="sm-k">Shipping cost</div><div class="sm-v">${r.shippingCost == null ? "—" : fmt$(r.shippingCost)}</div></div>
       <div><div class="sm-k">Ship from</div><div class="sm-v">${esc(r.from || "—")}</div><div class="sm-k">Deduct from</div><div class="sm-v" id="deduct-slot"><span class="faint small">…</span></div></div>
@@ -1670,6 +1671,25 @@ async function fbaShipmentPage(el, sid) {
   };
   if ($("#note")) $("#note").onclick = () => edit("note", "Note", r.note);
   if ($("#cost")) $("#cost").onclick = () => edit("shippingCost", "Shipping cost ($)", r.shippingCost, true);
+  if ($("#ign")) $("#ign").onclick = () => {
+    const ig = r.ignore, forever = ig && ig.until >= "9999";
+    const m = modal(`<h2>Ignore in inventory</h2>
+      <p class="small muted">Use this for stock that never passes through your warehouse — for example going straight from the vendor to Amazon and already counted on its purchase order. While ignored, this shipment's units are left out of <b>In shipments</b> and <b>In transit to FBA</b> on the product pages, and out of the inbound numbers on <b>Inventory status</b>.</p>
+      <div class="stack">
+        <label class="opt-card"><input type="radio" name="iu" value="date" ${!forever ? "checked" : ""}><div><b>Until a date</b><div class="row" style="margin-top:6px"><input type="date" id="iu-d" value="${esc(ig && !forever ? ig.until : "")}"></div></div></label>
+        <label class="opt-card"><input type="radio" name="iu" value="forever" ${forever ? "checked" : ""}><div><b>Until I turn it off</b></div></label>
+      </div>
+      <label class="f" style="margin-top:10px">Note (optional)<input id="iu-n" value="${esc(ig?.note || "")}" placeholder="e.g. same as PO 1954 — vendor ships direct"></label>
+      <div class="foot">${ig ? `<button class="danger" id="iu-off">Stop ignoring</button>` : ""}<button data-close>Cancel</button><button class="primary" id="iu-ok">Ignore</button></div>`);
+    $("#iu-d", m.el).onfocus = () => { $('[name=iu][value=date]', m.el).checked = true; };
+    const put = async (v) => { try { await api("PUT", `/ship/fba/${encodeURIComponent(sid)}`, v); m.close(); toast(v.ignoreUntil ? "Ignored in inventory" : "Counted in inventory again"); fbaShipmentPage(el, sid); } catch (e) { toast(e.message, true); } };
+    $("#iu-ok", m.el).onclick = () => {
+      const mode = $('[name=iu]:checked', m.el).value, d = $("#iu-d", m.el).value;
+      if (mode === "date" && !d) return toast("Pick a date.", true);
+      put({ ignoreUntil: mode === "forever" ? "forever" : d, ignoreNote: $("#iu-n", m.el).value });
+    };
+    if ($("#iu-off", m.el)) $("#iu-off", m.el).onclick = () => put({ ignoreUntil: "" });
+  };
   deductSlot($("#deduct-slot"), { fbaId: r.id }, () => fbaShipmentPage(el, sid));
 }
 
