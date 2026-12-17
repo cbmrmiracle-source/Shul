@@ -26,16 +26,41 @@ const MONTH_ALIASES: Record<string, string> = {
   "adar b": "Adar II",
   "adar rishon": "Adar I",
   "adar sheni": "Adar II",
+};
+
+const HEBREW_LETTERS = /[א-ת]/;
+
+/**
+ * Every Hebrew-script month spelling we accept. Hebcal's own lookup matches on
+ * the first letters, so a day like ט"ו would otherwise be read as טבת (Teves).
+ */
+const HEBREW_MONTHS: Record<string, string> = {
+  תשרי: "Tishrei",
+  חשון: "Cheshvan",
+  חשוון: "Cheshvan",
   מרחשון: "Cheshvan",
+  מרחשוון: "Cheshvan",
   "מר חשון": "Cheshvan",
-  "מנחם אב": "Av",
+  "מר חשוון": "Cheshvan",
+  כסלו: "Kislev",
+  כסליו: "Kislev",
+  טבת: "Tevet",
+  שבט: "Shvat",
+  אדר: "Adar",
   "אדר א": "Adar I",
   "אדר ב": "Adar II",
   "אדר ראשון": "Adar I",
   "אדר שני": "Adar II",
+  ניסן: "Nisan",
+  אייר: "Iyyar",
+  איר: "Iyyar",
+  סיון: "Sivan",
+  סיוון: "Sivan",
+  תמוז: "Tamuz",
+  אב: "Av",
+  "מנחם אב": "Av",
+  אלול: "Elul",
 };
-
-const HEBREW_LETTERS = /[א-ת]/;
 
 function cleanHebrew(s: string): string {
   return s.replace(/[֑-ׇ]/g, "").replace(/[׳״'"`]/g, "").trim();
@@ -45,6 +70,12 @@ function cleanHebrew(s: string): string {
 export function parseMonthName(raw: string): { month: number; plainAdar: boolean } | null {
   const name = cleanHebrew(raw).replace(/\s+/g, " ").replace(/[.,]/g, "").trim();
   if (!name) return null;
+  if (HEBREW_LETTERS.test(name)) {
+    const en = HEBREW_MONTHS[name];
+    if (!en) return null;
+    const plainAdar = en === "Adar";
+    return { month: plainAdar ? 12 : HDate.monthFromName(en), plainAdar };
+  }
   const alias = MONTH_ALIASES[name.toLowerCase()] ?? MONTH_ALIASES[name];
   const candidate = alias ?? name;
   const plainAdar = /^(adar|אדר)$/i.test(candidate);

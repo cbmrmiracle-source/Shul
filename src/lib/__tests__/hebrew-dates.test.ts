@@ -22,6 +22,15 @@ describe("parseHebrewDate", () => {
     ["14 Adar II 5784", { day: 14, month: 13, year: 5784 }],
     ["14 Adar 5784", { day: 14, month: 13, year: 5784 }], // leap year: Adar → Adar II
     ["1 Marcheshvan", { day: 1, month: 8 }],
+    // Days whose letters start like a month name (ט"ו ≠ טבת, כ' ≠ כסלו).
+    ['ט"ו אב התש"פ', { day: 15, month: 5, year: 5780 }],
+    ["כ' אב התשע\"ה", { day: 20, month: 5, year: 5775 }],
+    ['כ"ד אב התשע"ג', { day: 24, month: 5, year: 5773 }],
+    ["ו' אדר א' התשע\"א", { day: 6, month: 12, year: 5771 }],
+    ["ד' אדר ב' התשע\"ט", { day: 4, month: 13, year: 5779 }],
+    ["ל' סיון התשע\"ו", { day: 30, month: 3, year: 5776 }],
+    ["כ״ד אלול", { day: 24, month: 6 }],
+    ['י"ד מרחשוון', { day: 14, month: 8 }],
   ])("%s", (input, expected) => {
     expect(parseHebrewDate(input)).toEqual(expected);
   });

@@ -106,4 +106,23 @@ describe("date column detection", () => {
     expect(p.mapping).toEqual({ "0": "nameEn", "1": "gregorianDate", "2": "afterSunset" });
     expect(p.result.people[0].date).toEqual({ day: 17, month: 6, year: 5786 });
   });
+
+  it("reads a Shulspace yahrzeit export (CSV, Hebrew dates with gershayim)", () => {
+    const csv = [
+      "\uFEFFName,Hebrew name,Hebrew name (mother),Date,Next yahrzeit,Notes,Related people,Address",
+      'Saidou Hagage,סאידו בן כמוס,סאידו,"ט""ו אב התש""פ",8/18/2027,Saidou ben Khamous,"Hagege, Amos (Father)","4990 NW 65th Ave"',
+      'Gershon Giter,גרשון,גרשון,"כ\' אב התשע""ה",8/2/2027,,,',
+      '"\'\tNaftali Tzvi Yehuda Berg",נפתלי צבי יהודה,,"כ""ז תמוז התשנ""ד",7/31/2027,"two\nlines",,',
+      "Eliezer Chernys,אליעזר,,כ״ד אלול,9/30/2027,,,",
+    ].join("\n");
+    const { mapping, result } = previewPaste("yahrzeit", csv);
+    expect(mapping["3"]).toBe("hebrewDate");
+    expect(result.errors).toEqual([]);
+    expect(result.people.map((p) => [p.nameEn, p.date])).toEqual([
+      ["Saidou Hagage", { day: 15, month: 5, year: 5780 }],
+      ["Gershon Giter", { day: 20, month: 5, year: 5775 }],
+      ["Naftali Tzvi Yehuda Berg", { day: 27, month: 4, year: 5754 }],
+      ["Eliezer Chernys", { day: 24, month: 6 }],
+    ]);
+  });
 });

@@ -150,8 +150,10 @@ export function buildPeople(
         .join(" ")
         .trim();
 
-    const nameEn = get("nameEn");
-    const nameHe = get("nameHe");
+    // Spreadsheets sometimes keep a leading ' (Excel's "text" marker) or a stray tab.
+    const cleanName = (v: string) => v.replace(/^['`‘’\s]+/, "").replace(/\s+/g, " ").trim();
+    const nameEn = cleanName(get("nameEn"));
+    const nameHe = cleanName(get("nameHe"));
     if (!nameEn && !nameHe) {
       errors.push({ row: rowNumber, message: "No name", cells });
       return;
