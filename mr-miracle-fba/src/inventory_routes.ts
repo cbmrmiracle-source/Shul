@@ -2,7 +2,7 @@
 import type { Store } from "./store";
 import {
   InvError, PO_STATUSES, deduct, importStock, poBySkuCreate, poBySkuPreview, deductionPreview, ensureWarehouses, getPo, importCsv, move, posFromForecast, productStats,
-  receivePo, recalcPo, savePo, skuCosts, undoDeduct, transitList, clearTransit, IN_FBA,
+  receivePo, recalcPo, savePo, skuCosts, undoDeduct, reserveSince, transitList, clearTransit, IN_FBA,
 } from "./inventory";
 import { randomToken } from "./util";
 import { parsePaste } from "./sendlists";
@@ -146,6 +146,16 @@ export async function invRoutes(S: Store, request: Request, path: string, method
   if (path === "/api/inv/warehouses" && method === "GET") {
     return S.all(`SELECT w.*, (SELECT COALESCE(SUM(s.qty),0) FROM stock s WHERE s.warehouse_id=w.id) units,
         (SELECT COALESCE(SUM(s.qty * p.avg_cost),0) FROM stock s JOIN inv_products p ON p.id=s.product_id WHERE s.warehouse_id=w.id) value FROM warehouses w ORDER BY w.id`);
+  }
+  if (path === "/api/inv/reserve-since") {
+    if (method === "PUT") {
+      const b = await body();
+      const v = String(b.date || "").slice(0, 10);
+      need(!v || /^\d{4}-\d{2}-\d{2}$/.test(v), "Pick a date.");
+      S.setSetting("reserve_since", v || null);
+      S.audit(who, "inv.reserve_since", { date: v || "default" });
+    }
+    return { date: reserveSince(S), custom: !!S.setting("reserve_since", null) };
   }
   if (path === "/api/inv/warehouses" && method === "POST") {
     const b = await body();

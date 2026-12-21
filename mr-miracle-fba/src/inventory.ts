@@ -53,6 +53,14 @@ export function move(S: Store, o: { productId: number; warehouseId: number; qty:
 }
 
 // ---------- product stats ----------
+/** FBA shipments created on/after this day stay reserved until deducted (default: the day stock was first loaded). */
+export function reserveSince(S: Store): string {
+  const set = S.setting<string | null>("reserve_since", null);
+  if (set) return set;
+  const first = S.one(`SELECT MIN(ts) t FROM stock_moves`)?.t;
+  return first ? new Date(first).toISOString().slice(0, 10) : "2100-01-01";
+}
+
 /** FBA shipments the owner chose to leave out of the inventory numbers (until their date, inclusive). */
 export function ignoredShipments(S: Store): Set<string> {
   return new Set(S.all(`SELECT shipment_id FROM fba_shipments WHERE ignore_until IS NOT NULL AND ignore_until >= ?`, S.salesToday()).map((r) => r.shipment_id));
@@ -129,11 +137,16 @@ export function productStats(S: Store, onlyId?: number) {
     const m = resBy.get(pid)!; const r = m.get(ref) || { ref, ...info, units: 0, lines: [] }; r.units += qty * per; r.lines.push({ sku, qty, per }); m.set(ref, r);
   };
   const fbaByPlan = new Map<number, string[]>(), ignored = ignoredShipments(S);
-  for (const f of S.all(`SELECT shipment_id, plan_id, status, name, items_json FROM fba_shipments`)) {
+  const since = reserveSince(S);
+  for (const f of S.all(`SELECT shipment_id, plan_id, status, name, items_json, created_day, first_seen FROM fba_shipments`)) {
     if (ignored.has(f.shipment_id)) { if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push("IGNORED"); } continue; }
     if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push(String(f.status || "").toUpperCase()); continue; }
-    // still in the warehouse: being worked on, or confirmed and waiting for pickup
-    if (!["WORKING", "READY_TO_SHIP"].includes(String(f.status || "").toUpperCase()) || deducted.has(f.shipment_id)) continue;
+    // reserved until deducted: still in the warehouse (being worked on / waiting for pickup), or shipped since the
+    // start date and not deducted yet. Cancelled shipments and older ones (before stock was counted here) don't count.
+    const st = String(f.status || "").toUpperCase();
+    if (deducted.has(f.shipment_id) || ["CANCELLED", "DELETED", "ERROR"].includes(st)) continue;
+    const day = f.created_day || (f.first_seen ? new Date(f.first_seen).toISOString().slice(0, 10) : "");
+    if (!["WORKING", "READY_TO_SHIP"].includes(st) && !(day && day >= since)) continue;
     for (const it of JSON.parse(f.items_json || "[]")) for (const m of bySku.get(it.sku) || [])
       addRes(m.product_id, f.shipment_id, { name: f.name || "", status: f.status, link: `#/shipping?fba=${encodeURIComponent(f.shipment_id)}` }, it.sku, it.shipped || 0, m.qty);
   }

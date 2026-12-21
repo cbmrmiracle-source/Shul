@@ -3043,7 +3043,14 @@ PAGES["inv-moves"] = async (el) => {
 };
 PAGES["inv-warehouses"] = async (el) => {
   const rows = await GET("/inv/warehouses");
-  el.innerHTML = header("Warehouses", "Where your stock is", canEdit() ? `<button class="primary" id="new">New warehouse</button>` : "") + `<div class="card flush" id="t"></div>`;
+  const rs = await GET("/inv/reserve-since");
+  el.innerHTML = header("Warehouses", "Where your stock is", canEdit() ? `<button class="primary" id="new">New warehouse</button>` : "") + `<div class="card flush" id="t"></div>
+    <div class="card"><div class="row between" style="flex-wrap:wrap;gap:10px"><div><b>FBA shipments reserve stock from</b>
+      <div class="small muted">Every FBA shipment created on or after this date holds its units under "In shipments" until it is deducted — even after it ships. Older shipments only count while still in the warehouse. ${rs.custom ? "" : "Default: the day stock was first loaded."}</div></div>
+      <div class="row">${canEdit() ? `<input type="date" id="rs-d" value="${esc(rs.date)}"><button id="rs-ok">Save</button>${rs.custom ? `<button id="rs-reset" class="sm">Use default</button>` : ""}` : `<b>${esc(rs.date)}</b>`}</div></div></div>`;
+  const saveRs = async (date) => { try { await api("PUT", "/inv/reserve-since", { date }); toast("Saved"); PAGES["inv-warehouses"](el); } catch (e) { toast(e.message, true); } };
+  if ($("#rs-ok")) $("#rs-ok").onclick = () => saveRs($("#rs-d").value);
+  if ($("#rs-reset")) $("#rs-reset").onclick = () => saveRs("");
   table($("#t"), [
     { k: "name", l: "Warehouse", f: (w) => `<b>${esc(w.name)}</b>${w.is_default ? ' <span class="badge good">receives POs</span>' : ""}${w.is_deduct ? ' <span class="badge info">FBA deductions</span>' : ""}${!w.active ? ' <span class="badge">inactive</span>' : ""}<div class="small faint">${esc(w.address || "")}</div>` },
     { k: "units", l: "Units", n: 1, f: (w) => fmtN(w.units) }, { k: "value", l: "Value", n: 1, f: (w) => fmtC(w.value) },
