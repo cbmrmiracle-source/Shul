@@ -1907,6 +1907,22 @@ async function shipPlanPage(el, id) {
   };
 
   // ---- 2. find warehouse ----
+  const splitOpen = new Set(); // warehouse options whose products-per-warehouse are shown
+  const splitTable = (o, t) => {
+    const dests = o.destinations || [];
+    if (!dests.some((x) => x.items)) return `<p class="small muted" style="margin:8px 0 0">Amazon didn't list the products for this option.</p>`;
+    const want = new Set((t.warehouses || [t.warehouse]).map((w) => String(w || "").toUpperCase()));
+    const skus = [...new Set([...p.items.map((i) => i.sku), ...dests.flatMap((x) => (x.items || []).map((i) => i.msku))])];
+    const qty = (x, sku) => (x.items || []).filter((i) => i.msku === sku).reduce((a, i) => a + (i.quantity || 0), 0);
+    const info = Object.fromEntries(p.items.map((i) => [i.sku, i]));
+    const rows = skus.map((sku) => ({ sku, per: dests.map((x) => qty(x, sku)) })).filter((r) => r.per.some((n) => n));
+    // products split across warehouses or sent somewhere you don't want come first
+    rows.sort((a, b) => (b.per.filter((n) => n).length - a.per.filter((n) => n).length) || a.sku.localeCompare(b.sku));
+    return `<div class="tbl-wrap" style="margin-top:10px"><table class="t"><thead><tr><th>Product</th>${dests.map((x) => `<th class="n"><span class="badge ${want.has(String(x.warehouse).toUpperCase()) ? "good" : "warn"}">${esc(x.warehouse || "?")}</span></th>`).join("")}<th class="n">Total</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${prodCell({ sku: r.sku, title: info[r.sku]?.title, image: info[r.sku]?.image, asin: info[r.sku]?.asin || info[r.sku]?.cur_asin })}</td>${r.per.map((n, k) => `<td class="n">${n ? `<b class="${want.has(String(dests[k].warehouse).toUpperCase()) ? "" : "warn"}">${fmtN(n)}</b>` : `<span class="faint">—</span>`}</td>`).join("")}<td class="n">${fmtN(r.per.reduce((a, n) => a + n, 0))}</td></tr>`).join("")}
+      <tr><td><b>Total</b></td>${dests.map((x) => `<td class="n"><b>${fmtN((x.items || []).reduce((a, i) => a + (i.quantity || 0), 0))}</b></td>`).join("")}<td class="n"><b>${fmtN(dests.reduce((a, x) => a + (x.items || []).reduce((c, i) => c + (i.quantity || 0), 0), 0))}</b></td></tr>
+      </tbody></table></div>`;
+  };
   const drawFind = (box, d) => {
     const t = d.target || {};
     const opts = (d.placementOptions || []).slice().sort((a, b) => (b.matchesTarget ? 1 : 0) - (a.matchesTarget ? 1 : 0) || optFee(a) - optFee(b));
@@ -1914,15 +1930,31 @@ async function shipPlanPage(el, id) {
     box.innerHTML = `<div class="card" style="border-color:${found ? "var(--good)" : "var(--line)"}"><div class="row between">
         <div>${found ? `<h2 class="good" style="margin:0">✓ A warehouse you want is available</h2>` : `<h2 style="margin:0">Looking for ${esc((t.warehouses || [t.warehouse]).join(", "))}${d.paused ? " (paused)" : ""}</h2>`}
           <div class="small muted">${t.match === "partial" ? "Accepting options with part of the shipment there" : "Waiting for everything to go there"}${t.maxFee != null ? ` · fee up to ${fmt$(t.maxFee)}` : ""} · checked ${fmtN(d.checks || 0)} time${d.checks === 1 ? "" : "s"}, last ${ago(d.lastCheck)}${!found && d.nextCheck && !d.paused ? ` · next check ${dt(d.nextCheck)}` : ""}</div></div>
-        ${canSpend() ? `<div class="row"><button id="chk">Check now</button><button id="edt">Change target</button>${!found ? `<button id="pause">${d.paused ? "Resume" : "Pause"}</button>` : ""}</div>` : ""}</div>
+        ${canSpend() ? `<div class="row"><button id="chk">Check now</button><button id="edt">Change target</button>${!found ? `<button id="pause">${d.paused ? "Resume" : "Pause"}</button>` : ""}<button id="reopen" title="Go back to draft to add or remove products, then send it to Amazon again">Edit products</button></div>` : ""}</div>
       ${(d.history || []).length ? `<div class="small faint" style="margin-top:8px">Recent offers: ${(d.history || []).slice(-6).reverse().map((h) => `${dt(h.at)} → ${esc(h.offered || "?")}${h.match ? " ✓" : ""}`).join(" · ")}</div>` : ""}</div>
       <div class="card"><h2>Warehouse options from Amazon</h2>
       ${opts.map((o) => `<div class="card" style="padding:12px;margin:8px 0;${o.matchesTarget ? "border-color:var(--good);box-shadow:inset 4px 0 0 var(--good)" : ""}"><div class="row between">
           <div><b>${(o.shipmentIds || []).length} shipment${(o.shipmentIds || []).length === 1 ? "" : "s"}</b> ${o.matchesTarget ? `<span class="badge good">matches your warehouses</span>` : ""}
             <div class="small" style="margin-top:4px">${(o.destinations || []).map((x) => `<span class="badge ${(t.warehouses || [t.warehouse]).includes(String(x.warehouse).toUpperCase()) ? "good" : ""}">${esc(x.warehouse || "?")}</span> ${esc(x.city || "")} ${esc(x.state || "")}${x.units ? ` — ${fmtN(x.units)} units` : ""}`).join(" &nbsp; ")}</div>
-            ${o.expiration ? `<div class="small faint">offer expires ${dt(Date.parse(o.expiration))}</div>` : ""}</div>
-          <div class="row"><b class="${optFee(o) > 0 ? "warn" : "good"}">Placement fee ${fmt$(optFee(o))}</b>${canSpend() ? `<button class="${o.matchesTarget ? "primary" : ""}" data-conf="${esc(o.placementOptionId)}">Confirm this</button>` : ""}</div></div></div>`).join("") || `<p class="muted">No options yet — press Check now.</p>`}</div>`;
+            ${o.expiration ? `<div class="small faint">offer expires ${dt(Date.parse(o.expiration))}</div>` : ""}
+            <a href="javascript:void 0" class="small" data-split="${esc(o.placementOptionId)}">${splitOpen.has(o.placementOptionId) ? "▾ Hide products" : "▸ Show products per warehouse"}</a></div>
+          <div class="row"><b class="${optFee(o) > 0 ? "warn" : "good"}">Placement fee ${fmt$(optFee(o))}</b>${canSpend() ? `<button class="${o.matchesTarget ? "primary" : ""}" data-conf="${esc(o.placementOptionId)}">Confirm this</button>` : ""}</div></div>
+          ${splitOpen.has(o.placementOptionId) ? `<div class="split-box" data-splitbox="${esc(o.placementOptionId)}">${splitTable(o, t)}</div>` : ""}</div>`).join("") || `<p class="muted">No options yet — press Check now.</p>`}</div>`;
+    $$("[data-split]", box).forEach((a) => a.onclick = async () => {
+      const oid = a.dataset.split, o = opts.find((x) => x.placementOptionId === oid);
+      if (splitOpen.has(oid)) { splitOpen.delete(oid); return drawFind(box, d); }
+      splitOpen.add(oid);
+      const missing = (o.destinations || []).filter((x) => !x.items && x.shipmentId);
+      if (missing.length) {
+        a.textContent = "Getting products from Amazon…";
+        try { for (const x of missing) x.items = (await GET(`/ship/plans/${id}/dest-items?shipmentId=${encodeURIComponent(x.shipmentId)}`)).items; }
+        catch (e) { toast(e.message, true); }
+      }
+      drawFind(box, d);
+    });
     if (!canSpend()) return;
+    $("#reopen").onclick = () => run("reopen", {}, "Go back to draft to edit the products?",
+      `<p>Amazon doesn't allow products to be changed on a plan it has already created. This <b>cancels the current plan in Amazon</b> — no charge, because no warehouse has been confirmed — and puts this shipment back to <b>Draft</b>, keeping its products, address and target warehouse.</p><p>You can then add or remove products and press <b>Create in Amazon &amp; find warehouse</b> again; the warehouse search starts over.</p>`, "Cancel plan & edit products");
     $("#chk").onclick = () => run("check");
     if ($("#pause")) $("#pause").onclick = () => run("target", { paused: !d.paused });
     $("#edt").onclick = () => {

@@ -199,6 +199,18 @@ export async function shipmentLabels(S: Store, plan: any, shipmentId: string, ki
 
 // ---------- warehouse targeting ----------
 
+/** Products Amazon put in one destination of a warehouse option (saved on the option once fetched). */
+export async function destinationItems(S: Store, id: number, shipmentId: string) {
+  const plan = getPlan(S, id);
+  if (!plan.inbound_plan_id) throw new ShipError("This plan isn't in Amazon.");
+  const items = await listAll(S, `${BASE}/inboundPlans/${plan.inbound_plan_id}/shipments/${shipmentId}/items`, "items");
+  const list = items.map((x: any) => ({ msku: x.msku, quantity: x.quantity }));
+  const data = plan.data;
+  for (const o of data.placementOptions || []) for (const d of o.destinations || []) if (d.shipmentId === shipmentId) d.items = list;
+  saveData(S, id, data);
+  return list;
+}
+
 function evaluate(opts: any[], target: any) {
   const wanted = new Set(normTarget(target).warehouses);
   for (const o of opts) {
@@ -223,7 +235,8 @@ async function checkPlacement(S: Store, id: number) {
         const sh = await call(S, "GET", `${BASE}/inboundPlans/${pid}/shipments/${sid}`);
         const items = await listAll(S, `${BASE}/inboundPlans/${pid}/shipments/${sid}/items`, "items");
         o.destinations.push({ shipmentId: sid, warehouse: sh.destination?.warehouseId || "", city: sh.destination?.address?.city || "",
-          state: sh.destination?.address?.stateOrProvinceCode || "", units: sum(items, (x) => x.quantity) });
+          state: sh.destination?.address?.stateOrProvinceCode || "", units: sum(items, (x) => x.quantity),
+          items: items.map((x: any) => ({ msku: x.msku, quantity: x.quantity })) });
       } catch { o.destinations.push({ shipmentId: sid }); }
     }
   }
@@ -588,6 +601,23 @@ export async function step(S: Store, id: number, action: string, args: any) {
       saveData(S, id, data);
       const ids = (data.shipments || []).map((s: any) => s.confirmationId).filter(Boolean);
       if (ids.length && /^(Shipment |Send list )/.test(plan.name)) S.run(`UPDATE ship_plans SET name=? WHERE id=?`, ids.join(" + "), id);
+      return getPlan(S, id);
+    }
+
+    case "reopen": {
+      // Amazon can't change the products of an inbound plan: cancel it (free before warehouses are confirmed)
+      // and go back to draft, keeping the products, address and target, so it can be edited and sent again
+      need(["creating", "targeting", "found"].includes(plan.status) && !data.placementOptionId, "The warehouses are already confirmed — this shipment can't go back to draft.");
+      if (pid) {
+        try {
+          const c = await call(S, "PUT", `${BASE}/inboundPlans/${pid}/cancellation`);
+          if (c.operationId) await waitOp(S, c.operationId, "Cancelling the old plan in Amazon");
+        } catch (e: any) { if (!/cancel/i.test(String(e.message))) throw e; } // already cancelled is fine
+      }
+      data.oldInboundPlans = [...(data.oldInboundPlans || []), { id: pid, at: Date.now() }].slice(-10);
+      for (const k of ["placementOptions", "checks", "lastCheck", "nextCheck", "history", "itemOwners", "packingOptionId", "shipments", "paused"]) delete data[k];
+      S.run(`UPDATE ship_plans SET inbound_plan_id=NULL, last_error=NULL WHERE id=?`, id);
+      saveData(S, id, data, "draft");
       return getPlan(S, id);
     }
 

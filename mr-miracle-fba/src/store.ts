@@ -17,7 +17,7 @@ import { adsRoutes, adsTick } from "./ads";
 import { maybeSendRecordEmail, recordRoutes } from "./records";
 import { scanEnabled, scanRoutes } from "./scan";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
-import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
+import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, destinationItems, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
 
 
@@ -920,6 +920,7 @@ export class Store extends DurableObject {
         const list = p.items.filter((i: any) => !only || i.sku === only).map((i: any) => ({ sku: i.sku, qty: Number(q.get("qty")) || i.qty }));
         return unitLabels(this, list, q.get("type") || "letter");
       }
+      if (sub === "dest-items" && method === "GET") return { items: await destinationItems(this, id, q.get("shipmentId") || "") };
       if (sub === "labels") return shipmentLabels(this, getPlan(this, id), q.get("shipmentId") || "", q.get("kind") || "box2");
     }
 
