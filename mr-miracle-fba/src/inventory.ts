@@ -132,7 +132,8 @@ export function productStats(S: Store, onlyId?: number) {
   for (const f of S.all(`SELECT shipment_id, plan_id, status, name, items_json FROM fba_shipments`)) {
     if (ignored.has(f.shipment_id)) { if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push("IGNORED"); } continue; }
     if (f.plan_id) { if (!fbaByPlan.has(f.plan_id)) fbaByPlan.set(f.plan_id, []); fbaByPlan.get(f.plan_id)!.push(String(f.status || "").toUpperCase()); continue; }
-    if (String(f.status || "").toUpperCase() !== "WORKING" || deducted.has(f.shipment_id)) continue;
+    // still in the warehouse: being worked on, or confirmed and waiting for pickup
+    if (!["WORKING", "READY_TO_SHIP"].includes(String(f.status || "").toUpperCase()) || deducted.has(f.shipment_id)) continue;
     for (const it of JSON.parse(f.items_json || "[]")) for (const m of bySku.get(it.sku) || [])
       addRes(m.product_id, f.shipment_id, { name: f.name || "", status: f.status, link: `#/shipping?fba=${encodeURIComponent(f.shipment_id)}` }, it.sku, it.shipped || 0, m.qty);
   }
