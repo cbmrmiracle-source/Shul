@@ -77,17 +77,7 @@ export async function importShipment(S: Store, shipmentId: string) {
  * here later still made the shipment); the plan's Amazon shipment IDs come from its shipments, or from its name
  * (the system renames a plan to its shipment IDs) when an older plan never stored them.
  */
-let diagDone = false; // TEMP: one look at FBA1B1FWT4W3 / plan 10
 export function linkPlans(S: Store) {
-  if (!diagDone) {
-    diagDone = true;
-    try {
-      const r = S.one(`SELECT shipment_id, plan_id, status, name, items_at, length(items_json) ij FROM fba_shipments WHERE shipment_id='FBA1B1FWT4W3'`);
-      const p = S.one(`SELECT id, name, status, inbound_plan_id, data FROM ship_plans WHERE id=10`);
-      const d = p ? JSON.parse(p.data || "{}") : {};
-      console.log(`diag row ${JSON.stringify(r)} plan10 ${p ? JSON.stringify({ name: p.name, status: p.status, ipid: !!p.inbound_plan_id, ships: (d.shipments || []).map((x: any) => ({ sid: x.shipmentId, cid: x.confirmationId, st: x.status })), ded: S.all(`SELECT ref FROM ship_deductions WHERE ref IN ('PLAN-10','FBA1B1FWT4W3')`).map((x) => x.ref) }) : "none"}`);
-    } catch (e: any) { console.log("diag failed " + e.message); }
-  }
   const want = new Map<string, any>();
   for (const p of S.all(`SELECT id, name, created_by, data FROM ship_plans WHERE inbound_plan_id IS NOT NULL OR status<>'draft' ORDER BY id`)) {
     let d: any = {}; try { d = JSON.parse(p.data || "{}"); } catch { /* bad data */ }
