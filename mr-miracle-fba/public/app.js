@@ -132,6 +132,16 @@ function table(el, cols, rows, opts = {}) {
   return { redraw: draw, setRows: (r) => { rows = r; draw(); } };
 }
 
+/** Cap a table's scroll box to its header + n rows (the rest scroll). */
+function rowsScroll(el, n) {
+  const w = el.querySelector(".tbl-wrap"); if (!w) return;
+  const rows = w.querySelectorAll("tbody tr"); if (rows.length <= n) return;
+  requestAnimationFrame(() => {
+    const h = w.querySelector("thead").offsetHeight + [...rows].slice(0, n).reduce((a, r) => a + r.offsetHeight, 0);
+    w.style.maxHeight = h + 2 + "px"; w.classList.add("rows-scroll");
+  });
+}
+
 // --------------- charts ---------------
 const charts = new Map();
 function chart(canvas, cfg) {
@@ -1986,6 +1996,7 @@ async function shipPlanPage(el, id) {
     d.boxList = boxList; // shared with the summary bar
     const boxCfg = await GET("/ship/scan/config").catch(() => null); // box templates (Settings → Box templates)
     let bxq = "";                     // box search (ASIN / SKU / FNSKU / box #)
+    let piq = "", pif = "all";        // products search + filter (all / unboxed / boxed)
     for (const s of shipments) boxList[s.shipmentId] = boxList[s.shipmentId] || [];
     let cur = 0;                      // shipment tab
     const sel = new Set();            // selected box indexes (current shipment)
@@ -2049,9 +2060,12 @@ async function shipPlanPage(el, id) {
         <div class="boxing">
           <div class="card flush"><div class="card-h" style="padding:12px 14px 0"><h2>Products (${(s.items || []).length})</h2>
             <div class="row"><button class="sm" id="caseall" title="Fill boxes using each product's usual units per box">Box all with case qty</button><button class="sm" id="boxrest">Box all remaining</button></div></div>
+            <div class="bx-search"><input id="piq" type="search" placeholder="Search: title, SKU, ASIN, FNSKU" value="${esc(piq)}">
+              <select id="pif" class="sm" title="Show"><option value="all" ${pif === "all" ? "selected" : ""}>All products</option><option value="unboxed" ${pif === "unboxed" ? "selected" : ""}>Unboxed</option><option value="boxed" ${pif === "boxed" ? "selected" : ""}>Boxed</option></select>
+              <span class="small muted" id="piq-n"></span></div>
             <div class="bx-items">${(s.items || []).map((it) => {
               const info = itemInfo[it.msku] || {}, boxed = boxedOf(s, it.msku), left = it.quantity - boxed;
-              return `<div class="bx-item"><div class="prod-cell">${thumb(info.image, 44)}<div class="meta"><div class="ttl" style="max-width:260px;color:var(--text)">${esc(info.title || it.msku)}</div>
+              return `<div class="bx-item" data-st="${left > 0 ? "unboxed" : "boxed"}" data-hay="${esc([it.msku, asinOf(s, it.msku), fnskuOf(s, it.msku), info.title || ""].join(" ").toLowerCase())}"><div class="prod-cell">${thumb(info.image, 44)}<div class="meta"><div class="ttl" style="max-width:260px;color:var(--text)">${esc(info.title || it.msku)}</div>
                 <div class="small">${copyChip(it.msku, "", "SKU")} ${copyChip(asinOf(s, it.msku) !== it.msku ? asinOf(s, it.msku) : "", "mono", "ASIN")} ${copyChip(fnskuOf(s, it.msku), "mono", "FNSKU")}${info.units_per_box ? ` <span class="badge info">${info.units_per_box}/box</span>` : ""}</div></div></div>
                 <div class="row" style="gap:6px;margin-top:6px"><b class="${left === 0 ? "good" : left < 0 ? "bad" : ""}">${fmtN(boxed)} / ${fmtN(it.quantity)}</b>
                   ${left > 0 ? `<button class="sm primary" data-addbox="${esc(it.msku)}">+ Boxes</button>` : left < 0 ? `<span class="small bad">${-left} too many</span>` : `<span class="small good">✓ boxed</span>`}
@@ -2107,6 +2121,17 @@ async function shipPlanPage(el, id) {
       };
       $("#bxq").oninput = () => { bxq = $("#bxq").value; filterBoxes(); };
       filterBoxes();
+      const filterItems = () => {
+        const terms = piq.toLowerCase().split(/\s+/).filter(Boolean); let n = 0; const all = $$(".bx-item[data-hay]");
+        all.forEach((r) => { const ok = terms.every((t) => r.dataset.hay.includes(t)) && (pif === "all" || r.dataset.st === pif); r.style.display = ok ? "" : "none"; if (ok) n++; });
+        $("#piq-n").textContent = n < all.length ? `${n} of ${all.length}` : "";
+        const em = $(".bx-items .empty-f");
+        if (em) em.style.display = !n && all.length ? "" : "none";
+        else if (!n && all.length) $(".bx-items").insertAdjacentHTML("beforeend", `<div class="empty empty-f">No products match.</div>`);
+      };
+      $("#piq").oninput = () => { piq = $("#piq").value; filterItems(); };
+      $("#pif").onchange = () => { pif = $("#pif").value; filterItems(); };
+      filterItems();
       $$("[data-empty]").forEach((b) => b.onclick = () => emptyBoxes(s, [Number(b.dataset.empty)]));
       $$("[data-del]").forEach((b) => b.onclick = () => deleteBoxes(s, [Number(b.dataset.del)]));
       $("#psel").onclick = () => printLabels(s, [...sel].sort((a, b) => a - b));
@@ -2776,6 +2801,7 @@ async function invProductPage(el, id) {
     <div class="card flush"><div class="card-h"><h2>Vendors</h2>${canEdit() ? `<button class="sm" id="addvi">+ Vendor item</button>` : ""}</div><div id="vi"></div></div>
     ${p.reservedBy?.length ? `<div class="card flush" id="resv"><div class="card-h"><h2>In shipments (${fmtN(p.reserved)})</h2><span class="small muted">shipments with an FBA ID, not deducted yet — deduct a shipment to take these units out</span></div><div id="rs"></div></div>` : ""}
     ${p.transitBy?.length ? `<div class="card flush" id="trn"><div class="card-h"><h2>In transit to FBA (${fmtN(p.transit)})</h2><span class="small muted">deducted from the warehouse, not received at Amazon yet</span></div><div id="trt"></div></div>` : ""}
+    ${d.shipments?.length ? `<div class="card flush"><div class="card-h"><h2>FBA shipments (${d.shipments.length})</h2><span class="small muted">every shipment with this product, newest first — scroll for more</span></div><div id="fsh"></div></div>` : ""}
     ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders (${d.openPos.length})</h2></div><div id="op"></div></div>` : ""}
     ${d.pastPos?.length ? `<div class="card flush"><div class="card-h"><h2>Past purchase orders (${d.pastPos.length})</h2><span class="small muted">newest first</span></div><div id="pp"></div></div>` : ""}
     <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>`;
@@ -2817,6 +2843,14 @@ async function invProductPage(el, id) {
     { k: "case_qty", l: "Case size", n: 1, f: (o) => o.case_qty ? fmtN(o.case_qty) : "—" },
     { k: "case_price", l: "Case price", n: 1, f: (o) => o.case_qty ? `<b>${fmtC(o.case_qty * o.price)}</b>` : "—", sort: (o) => (o.case_qty || 0) * o.price },
     { k: "price", l: "Unit price", n: 1, f: (o) => `<span class="small faint">${fmtC(o.price)}</span>` }];
+  if ($("#fsh")) table($("#fsh"), [
+    { k: "id", l: "Shipment", f: (r) => `<a href="#/shipping?fba=${encodeURIComponent(r.id)}"><b>${esc(r.id)}</b></a>${r.plan ? ` <span class="badge brand">MrM System</span>` : ""}${r.ignored ? ` <span class="badge">Ignored</span>` : ""}<div class="small faint">${esc(r.planName || r.name || "")}</div>` },
+    { k: "day", l: "Created", f: (r) => `<span class="small">${r.day ? new Date(r.day + "T12:00:00").toLocaleDateString("en-US") : ""}</span>` },
+    { k: "status", l: "Amazon status", f: (r) => `<span class="badge ${r.status === "CLOSED" ? "good" : r.status === "CANCELLED" ? "bad" : ""}">${esc(r.status)}</span>` },
+    { k: "units", l: "Units shipped", n: 1, f: (r) => `<b>${fmtN(r.units)}</b>` },
+    { k: "received", l: "Received", n: 1, f: (r) => fmtN(r.received) },
+    { k: "deducted", l: "Deducted", f: (r) => r.deducted ? `<span class="badge good">Deducted</span>` : `<span class="small faint">no</span>` },
+  ], d.shipments, { sort: "day", tall: false, after: (t) => rowsScroll(t, 3) });
   if ($("#op")) table($("#op"), poCols(false), d.openPos, { tall: false, sort: "id" });
   if ($("#pp")) table($("#pp"), poCols(true), d.pastPos, { sort: "created_at", limit: 200 });
   table($("#mv"), moveCols(false), d.moves, { sort: "ts", empty: "No movements yet." });

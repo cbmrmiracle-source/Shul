@@ -68,6 +68,7 @@ export async function invRoutes(S: Store, request: Request, path: string, method
                        WHERE i.product_id=? AND p.status IN ('Draft','Working','Inbound','Receiving') ORDER BY p.created_at DESC, p.id DESC`, id),
       pastPos: S.all(`SELECT p.id, p.vendor_name, p.status, p.created_at, p.received_at, p.expected_on, i.qty, i.received, i.price, COALESCE(i.case_qty, vi.case_qty) case_qty FROM po_items i JOIN purchase_orders p ON p.id=i.po_id LEFT JOIN vendor_items vi ON vi.id=i.vendor_item_id
                        WHERE i.product_id=? AND p.status = 'Closed' ORDER BY p.created_at DESC, p.id DESC LIMIT 200`, id),
+      shipments: productShipments(S, id),
     };
   }
   if (pm && method === "DELETE") {
@@ -324,4 +325,27 @@ export async function invRoutes(S: Store, request: Request, path: string, method
     return { ok: true };
   }
   return undefined;
+}
+
+/** Every FBA shipment (not deleted) holding this product, newest first. */
+function productShipments(S: any, id: number) {
+  const per = new Map<string, number>();
+  for (const m of S.all(`SELECT sku, qty FROM inv_mappings WHERE product_id=?`, id)) per.set(m.sku, m.qty);
+  if (!per.size) return [];
+  const deducted = new Set(S.all(`SELECT ref FROM ship_deductions`).map((x: any) => x.ref));
+  const out: any[] = [];
+  for (const f of S.all(`SELECT f.shipment_id, f.plan_id, f.status, f.name, f.items_json, f.created_day, f.first_seen, f.ignore_until, p.name plan_name
+                         FROM fba_shipments f LEFT JOIN ship_plans p ON p.id=f.plan_id WHERE UPPER(COALESCE(f.status,'')) <> 'DELETED'`)) {
+    let units = 0, received = 0; const skus: string[] = [];
+    for (const it of JSON.parse(f.items_json || "[]")) {
+      const q = per.get(it.sku); if (!q) continue;
+      units += (it.shipped || 0) * q; received += (it.received || 0) * q; if (!skus.includes(it.sku)) skus.push(it.sku);
+    }
+    if (!skus.length) continue;
+    const day = f.created_day || (f.first_seen ? new Date(f.first_seen).toISOString().slice(0, 10) : "");
+    out.push({ id: f.shipment_id, name: f.name, status: String(f.status || "").toUpperCase(), day, plan: f.plan_id || null, planName: f.plan_name || null,
+      units, received, skus, deducted: deducted.has(f.shipment_id) || (f.plan_id && deducted.has(`PLAN-${f.plan_id}`)) ? 1 : 0,
+      ignored: f.ignore_until && f.ignore_until >= new Date().toISOString().slice(0, 10) ? 1 : 0 });
+  }
+  return out.sort((a, b) => (b.day || "").localeCompare(a.day || "") || b.id.localeCompare(a.id));
 }
