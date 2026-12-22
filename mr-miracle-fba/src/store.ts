@@ -16,7 +16,7 @@ import { adsRoutes, adsTick } from "./ads";
 import { maybeSendRecordEmail, recordRoutes } from "./records";
 import { scanEnabled, scanRoutes } from "./scan";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
-import { DEFAULT_TARGET, ShipError, WAREHOUSE_ACTIONS, createDraft, destinationItems, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
+import { DEFAULT_TARGET, scanLocations, ShipError, WAREHOUSE_ACTIONS, createDraft, destinationItems, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
 
 
@@ -207,6 +207,8 @@ export class Store extends DurableObject {
   /** One scheduler pass. Returns true if there is queued work that should run again soon. */
   async tick(): Promise<boolean> {
     const d = this.salesToday();
+    // warehouse location scan first: each test plan needs ~25 Amazon calls
+    await this.task("ship_target", MIN, async () => { await runTargeting(this); return ""; }, 0.97);
     await pollReports(this);
 
     await this.task("listings", 12 * HOUR, async () => {
@@ -258,7 +260,6 @@ export class Store extends DurableObject {
     await this.task("fifo_costs", 24 * HOUR, async () => `${applyFifoAvgCost(this)} product costs updated`, 0.8);
     await this.task("ads", 6 * HOUR, () => adsTick(this), 0.8);
     await this.task("fba_shipments", 2 * HOUR, async () => (await syncShipments(this)) ? "synced" : false, 0.9);
-    await this.task("ship_target", 5 * MIN, async () => { await runTargeting(this); return ""; }, 0.97);
     try { await processOfferBatch(this); } catch (e: any) { if (!(e instanceof RateLimited)) this.log("offers", e.message); }
     await processPriceQueue(this);
     await processImageJobs(this);
@@ -843,7 +844,7 @@ export class Store extends DurableObject {
     const sm = path.match(/^\/api\/ship\/plans\/(\d+)(?:\/([a-z-]+))?$/);
     if (sm) {
       const id = Number(sm[1]), sub = sm[2];
-      if (!sub && method === "GET") return getPlan(this, id);
+      if (!sub && method === "GET") { const pl: any = getPlan(this, id); if (["targeting", "found"].includes(pl.status)) pl.scanLocations = scanLocations(this, pl.data.target.warehouses); return pl; }
       if (!sub && method === "PUT") {
         const b = await body();
         if (b.name) this.run(`UPDATE ship_plans SET name=?, updated_at=? WHERE id=?`, String(b.name).slice(0, 80), Date.now(), id);
@@ -889,8 +890,9 @@ export class Store extends DurableObject {
         const b = await body();
         this.audit(who, "ship.step", { id, action: b.action });
         try {
-          const out = await shipStep(this, id, b.action, b);
+          const out: any = await shipStep(this, id, b.action, b);
           this.run(`UPDATE ship_plans SET last_error=NULL WHERE id=?`, id);
+          if (out && ["targeting", "found"].includes(out.status) && out.data?.target) out.scanLocations = scanLocations(this, out.data.target.warehouses);
           return out;
         } catch (e: any) {
           console.error(`ship plan ${id} step ${b.action} failed: ${e.message}`);

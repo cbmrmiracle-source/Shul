@@ -1726,6 +1726,7 @@ async function shipPlanPage(el, id) {
        ${canSpend() && (p.status === "draft" || p.status === "cancelled") ? `<button class="danger" id="del">Delete</button>` : ""}`) + `
       <div id="sumbar"></div>
       <div class="steps">${SHIP_STEPS.map(([k, l], i) => `<span class="st ${p.status === "cancelled" ? "" : i < curIdx || p.status === "confirmed" ? "done" : i === curIdx ? "cur" : ""}">${l}</span>`).join("")}</div>
+      ${d.sourceFix?.error ? `<div class="banner bad"><div class="txt" style="white-space:pre-wrap"><b>The ship-from address couldn't be switched back to ${esc(p.address?.city || "your address")}.</b> These shipments were found by searching from ${esc(d.probeAddress?.city || "another city")}. Fix the ship-from in Seller Central before booking a carrier.\n${esc(d.sourceFix.error)}</div></div>` : ""}
       ${p.last_error ? `<div class="banner bad"><div class="txt" style="white-space:pre-wrap"><b>Amazon reported a problem:</b>\n${esc(p.last_error)}</div></div>` : ""}
       <div id="stepbox"></div>
       <div class="card flush"><div class="card-h"><h2>Products</h2>${p.status === "draft" && canShip() ? `<button id="paste">Paste more lines</button>` : ""}</div><div id="items"></div></div>`;
@@ -1866,7 +1867,7 @@ async function shipPlanPage(el, id) {
         <div class="filters" style="margin-top:10px">
           <label class="f">Add another code<input id="whadd" placeholder="e.g. ABE8" style="width:120px;text-transform:uppercase"></label><button id="whaddb">Add</button>
           <label class="f">Accept<select id="tm"><option value="all" ${t.match !== "partial" ? "selected" : ""}>Everything to these warehouses</option><option value="partial" ${t.match === "partial" ? "selected" : ""}>At least part to these warehouses</option></select></label>
-          <label class="f">Re-check every<select id="th">${[1, 2, 3, 4, 6, 8, 12, 24].map((h) => `<option value="${h}" ${Number(t.everyHours || 2) === h ? "selected" : ""}>${h} hour${h > 1 ? "s" : ""}</option>`).join("")}</select></label>
+          <label class="f">Search again every<select id="th">${[1, 2, 3, 4, 6, 8, 12, 24].map((h) => `<option value="${h}" ${Number(t.everyHours || 2) === h ? "selected" : ""}>${h} hour${h > 1 ? "s" : ""}</option>`).join("")}</select></label>
           <label class="f">Max placement fee ($, optional)<input id="tf" type="number" step="0.01" value="${t.maxFee ?? ""}" style="width:120px"></label></div></div>
       <div class="card"><div class="card-h"><h2>Ship from</h2>${recent.length ? `<label class="row small muted" style="gap:6px">Use a recent address<select id="recent"><option value="">—</option>${recent.map((x, i) => `<option value="${i}">${esc(addrLabel(x))}</option>`).join("")}</select></label>` : ""}</div>
         <div class="form-grid">${F.map(([k, l]) => `<label class="f">${l}<input data-a="${k}" value="${esc(a[k] || "")}"></label>`).join("")}</div>
@@ -1933,15 +1934,38 @@ async function shipPlanPage(el, id) {
       <tr><td><b>Total</b></td>${dests.map((x) => `<td class="n"><b>${fmtN((x.items || []).reduce((a, i) => a + (i.quantity || 0), 0))}</b></td>`).join("")}<td class="n"><b>${fmtN(dests.reduce((a, x) => a + (x.items || []).reduce((c, i) => c + (i.quantity || 0), 0), 0))}</b></td></tr>
       </tbody></table></div>`;
   };
+  let scanTimer = null;
+  const scanCard = (d, found) => {
+    const sc = d.scan || {}, a = sc.auto || {}, locs = p.scanLocations || [], q = sc.queue || [];
+    const runs = (sc.runs || []).slice().reverse();
+    const locName = (l) => `${l.city}, ${l.state} ${l.zip}`;
+    const opt = (l, i) => `<option value="${esc(l.zip)}">Option-${i + 1} · ${esc(locName(l))}${l.found ? ` · gave ${esc(l.found)} ${dt(l.lastFound)}` : ""}</option>`;
+    const busy = !!sc.running || q.length > 0;
+    return `<div class="card"><div class="row between"><div><h2 style="margin:0">Scan locations</h2>
+        <div class="small muted">Amazon picks warehouses from the ship-from address, so each try asks Amazon as if shipping from another city (your street stays the same). Test plans that don't match are cancelled right away — no charge.</div></div>
+        ${canSpend() ? `<button id="sc-auto">⏱ Automatic: ${a.on ? `every ${a.everyHours || 2}h until ${a.until ? new Date(a.until).toLocaleDateString("en-US") : "?"}` : "off"}</button>` : ""}</div>
+      ${!found && canSpend() && p.status === "targeting" ? `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+        <select id="sc-loc" style="max-width:420px">${locs.map(opt).join("")}</select>
+        <button class="primary" id="sc-run">Run</button><button id="sc-all">Try all (${locs.length})</button><button id="sc-cust">Other location…</button>
+        ${q.length ? `<button class="danger" id="sc-stop">Stop (${q.length} waiting)</button>` : ""}</div>` : ""}
+      ${busy && !found ? `<div class="small" style="margin-top:8px"><span class="spinner"></span> ${sc.running ? `Trying <b>${esc(locName(sc.running))}</b> now` : "Starting"}${q.length ? ` · ${q.length} more to try, about one a minute` : ""}</div>` : ""}
+      ${!busy && !found && a.on && sc.nextAuto ? `<div class="small muted" style="margin-top:8px">Next automatic round ${dt(sc.nextAuto)}${sc.round ? ` · ${sc.round} round${sc.round > 1 ? "s" : ""} so far` : ""}</div>` : ""}
+      ${runs.length ? `<details style="margin-top:10px" ${runs.length && !found ? "open" : ""}><summary class="small">Tried ${runs.length} location${runs.length > 1 ? "s" : ""}${runs.filter((r) => r.match).length ? ` · ${runs.filter((r) => r.match).length} matched` : ""}</summary>
+        <div class="tbl-wrap" style="max-height:260px"><table class="t"><thead><tr><th>When</th><th>From</th><th>Amazon offered</th><th></th></tr></thead><tbody>
+        ${runs.map((r) => `<tr><td class="small">${dt(r.at)}</td><td>${esc(locName(r))}</td><td class="small">${r.error ? `<span class="bad">${esc(r.error.split("\n")[0])}</span>` : esc(r.offered || "—")}</td><td>${r.match ? `<span class="badge good">match</span>` : ""}</td></tr>`).join("")}
+        </tbody></table></div></details>` : ""}</div>`;
+  };
   const drawFind = (box, d) => {
     const t = d.target || {};
     const opts = (d.placementOptions || []).slice().sort((a, b) => (b.matchesTarget ? 1 : 0) - (a.matchesTarget ? 1 : 0) || optFee(a) - optFee(b));
     const found = p.status === "found";
     box.innerHTML = `<div class="card" style="border-color:${found ? "var(--good)" : "var(--line)"}"><div class="row between">
         <div>${found ? `<h2 class="good" style="margin:0">✓ A warehouse you want is available</h2>` : `<h2 style="margin:0">Looking for ${esc((t.warehouses || [t.warehouse]).join(", "))}${d.paused ? " (paused)" : ""}</h2>`}
-          <div class="small muted">${t.match === "partial" ? "Accepting options with part of the shipment there" : "Waiting for everything to go there"}${t.maxFee != null ? ` · fee up to ${fmt$(t.maxFee)}` : ""} · checked ${fmtN(d.checks || 0)} time${d.checks === 1 ? "" : "s"}, last ${ago(d.lastCheck)}${!found && d.nextCheck && !d.paused ? ` · next check ${dt(d.nextCheck)}` : ""}</div></div>
+          <div class="small muted">${t.match === "partial" ? "Accepting options with part of the shipment there" : "Waiting for everything to go there"}${t.maxFee != null ? ` · fee up to ${fmt$(t.maxFee)}` : ""} · checked ${fmtN(d.checks || 0)} time${d.checks === 1 ? "" : "s"}, last ${ago(d.lastCheck)}</div>
+          ${d.probeAddress ? `<div class="small" style="margin-top:4px">Found by searching from <b>${esc(d.probeAddress.city)}, ${esc(d.probeAddress.stateOrProvinceCode)} ${esc(d.probeAddress.postalCode)}</b> — when you confirm, the ship-from is switched back to your address (${esc(p.address?.city || "")}, ${esc(p.address?.stateOrProvinceCode || "")}).</div>` : ""}</div>
         ${canSpend() ? `<div class="row"><button id="chk">Check now</button><button id="edt">Change target</button>${!found ? `<button id="pause">${d.paused ? "Resume" : "Pause"}</button>` : ""}<button id="reopen" title="Go back to draft to add or remove products, then send it to Amazon again">Edit products</button></div>` : ""}</div>
       ${(d.history || []).length ? `<div class="small faint" style="margin-top:8px">Recent offers: ${(d.history || []).slice(-6).reverse().map((h) => `${dt(h.at)} → ${esc(h.offered || "?")}${h.match ? " ✓" : ""}`).join(" · ")}</div>` : ""}</div>
+      ${scanCard(d, found)}
       <div class="card"><h2>Warehouse options from Amazon</h2>
       ${opts.map((o) => `<div class="card" style="padding:12px;margin:8px 0;${o.matchesTarget ? "border-color:var(--good);box-shadow:inset 4px 0 0 var(--good)" : ""}"><div class="row between">
           <div><b>${(o.shipmentIds || []).length} shipment${(o.shipmentIds || []).length === 1 ? "" : "s"}</b> ${o.matchesTarget ? `<span class="badge good">matches your warehouses</span>` : ""}
@@ -1962,7 +1986,40 @@ async function shipPlanPage(el, id) {
       }
       drawFind(box, d);
     });
+    clearTimeout(scanTimer);
+    const sc = d.scan || {};
+    if (!found && ((sc.queue || []).length || sc.running)) scanTimer = setTimeout(async () => {
+      if (!box.isConnected || document.querySelector(".modal-bg") || (document.activeElement && box.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName))) return drawFind(box, d);
+      try { p = await GET(`/ship/plans/${id}`); } catch { /* try again next time */ }
+      if (p.status === "targeting" || p.status === "found") { if (p.status !== "targeting") render(); else drawFind(box, p.data); } else render();
+    }, 15000);
     if (!canSpend()) return;
+    const locVal = () => $("#sc-loc").value;
+    if ($("#sc-run")) $("#sc-run").onclick = async () => {
+      const b = $("#sc-run"); b.disabled = true; b.innerHTML = `<span class="spinner"></span> Trying ${esc($("#sc-loc").selectedOptions[0].textContent.split(" · ")[0])}… (about a minute)`;
+      await run("scan", { zips: [locVal()] });
+    };
+    if ($("#sc-all")) $("#sc-all").onclick = () => run("scan", { all: true }, "Try all locations?",
+      `<p>Tries all <b>${(p.scanLocations || []).length}</b> locations, about one a minute, until Amazon offers ${esc((t.warehouses || []).join(", "))}. Each try makes a test plan in Amazon and cancels it straight away if it doesn't match (no charge).</p><p>The search stops on the first match and you get an email.</p>`, "Try all");
+    if ($("#sc-stop")) $("#sc-stop").onclick = () => run("scan_stop", {});
+    if ($("#sc-cust")) $("#sc-cust").onclick = () => {
+      const m = modal(`<h2>Try another location</h2><p class="small muted">Searches as if shipping from this city. Your street, name and phone stay the same.</p><div class="form-grid">
+        <label class="f">City<input id="cc"></label><label class="f">State<input id="cs" maxlength="2" placeholder="CA"></label><label class="f">ZIP<input id="cz" maxlength="5"></label></div>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="ok">Try it</button></div>`);
+      $("#ok", m.el).onclick = () => { m.close(); run("scan", { custom: { city: $("#cc", m.el).value, state: $("#cs", m.el).value, zip: $("#cz", m.el).value } }); };
+    };
+    if ($("#sc-auto")) $("#sc-auto").onclick = () => {
+      const a = sc.auto || {};
+      const daysLeft = a.until ? Math.max(1, Math.round((a.until - Date.now()) / 86400000)) : 3;
+      const m = modal(`<h2>Automatic search</h2><p class="small muted">Tries every location again on a schedule until Amazon offers your warehouse, then stops and emails you. Same as 9Yard's Schedule Auto Plan.</p><div class="form-grid">
+        <label class="f">Search<select id="ao"><option value="1" ${a.on ? "selected" : ""}>On</option><option value="0" ${a.on ? "" : "selected"}>Off</option></select></label>
+        <label class="f">Run every<select id="ah">${[1, 2, 3, 4, 6, 8, 12, 24].map((h) => `<option value="${h}" ${Number(a.everyHours || 2) === h ? "selected" : ""}>${h} hour${h > 1 ? "s" : ""}</option>`).join("")}</select></label>
+        <label class="f">For the next<select id="ad">${[1, 2, 3, 5, 7, 14].map((x) => `<option value="${x}" ${daysLeft === x ? "selected" : ""}>${x} day${x > 1 ? "s" : ""}</option>`).join("")}</select></label>
+        <label class="f" style="grid-column:1/-1">Also email (optional)<input id="ae" value="${esc(a.email || "")}" placeholder="name@example.com"></label></div>
+        <p class="small muted">Found-warehouse emails always go to the alert addresses in Admin → Settings.</p>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="ok">Save</button></div>`);
+      $("#ok", m.el).onclick = () => { m.close(); run("scan_auto", { auto: { on: $("#ao", m.el).value === "1", everyHours: Number($("#ah", m.el).value), days: Number($("#ad", m.el).value), email: $("#ae", m.el).value } }); };
+    };
     $("#reopen").onclick = () => run("reopen", {}, "Go back to draft to edit the products?",
       `<p>Amazon doesn't allow products to be changed on a plan it has already created. This <b>cancels the current plan in Amazon</b> — no charge, because no warehouse has been confirmed — and puts this shipment back to <b>Draft</b>, keeping its products, address and target warehouse.</p><p>You can then add or remove products and press <b>Create in Amazon &amp; find warehouse</b> again; the warehouse search starts over.</p>`, "Cancel plan & edit products");
     $("#chk").onclick = () => run("check");
@@ -1971,7 +2028,7 @@ async function shipPlanPage(el, id) {
       const m = modal(`<h2>Target warehouse</h2><div class="form-grid">
         <label class="f" style="grid-column:1/-1">Warehouse codes (comma separated)<input id="tw" value="${esc((t.warehouses || [t.warehouse]).join(", "))}"></label>
         <label class="f">Accept<select id="tm"><option value="all">Everything to this warehouse</option><option value="partial" ${t.match === "partial" ? "selected" : ""}>At least part</option></select></label>
-        <label class="f">Re-check every (hours)<input id="th" type="number" min="1" value="${t.everyHours}"></label>
+        <label class="f">Search again every (hours)<input id="th" type="number" min="1" value="${t.everyHours}"></label>
         <label class="f">Max placement fee ($)<input id="tf" type="number" step="0.01" value="${t.maxFee ?? ""}"></label></div>
         <div class="foot"><button data-close>Cancel</button><button class="primary" id="ok">Save</button></div>`);
       $("#ok", m.el).onclick = () => { m.close(); run("target", { target: { warehouses: $("#tw", m.el).value.toUpperCase().split(/[\s,]+/).filter(Boolean), match: $("#tm", m.el).value, everyHours: Number($("#th", m.el).value) || 2, maxFee: $("#tf", m.el).value === "" ? null : Number($("#tf", m.el).value) } }); };
