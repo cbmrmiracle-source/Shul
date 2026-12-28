@@ -505,7 +505,10 @@ export async function ownersFor(S: Store, items: { sku: string; fnsku?: string }
     const prepFixed = OWNER_OF[d.prepOwnerConstraint];
     const labelFixed = OWNER_OF[d.labelOwnerConstraint];
     let prepOwner = prepFixed || ov.prepOwner || prepDefault;
-    let labelOwner = labelFixed || ov.labelOwner || (it.fnsku && /^X0/.test(it.fnsku) ? "SELLER" : "NONE");
+    // Amazon-barcode FNSKUs (X0…) always need a label; so does any SKU whose prep details list ITEM_LABELING
+    // (e.g. manufacturer-barcode listings whose FNSKU is the ASIN but which Amazon still wants labelled)
+    const needsLabel = (it.fnsku && /^X0/.test(it.fnsku)) || (d.prepTypes || []).includes("ITEM_LABELING");
+    let labelOwner = labelFixed || ov.labelOwner || (needsLabel ? "SELLER" : "NONE");
     if (d.allOwnersConstraint === "MUST_MATCH") {
       // label and prep owner must be the same party
       if (prepFixed && !labelFixed) labelOwner = prepOwner;
@@ -598,16 +601,33 @@ export async function step(S: Store, id: number, action: string, args: any) {
       if (args.prepDefault) { data.prepDefault = args.prepDefault; S.setSetting("prep_default", args.prepDefault); }
       if (args.owners) data.ownerOverrides = args.owners;
       S.run(`UPDATE ship_plans SET address=? WHERE id=?`, JSON.stringify(a), id);
-      const owners = await ownersFor(S, plan.items.map((i: any) => ({ sku: i.sku, fnsku: i.fnsku || i.cur_fnsku })),
-        data.prepDefault || S.setting("prep_default", "NONE"), data.ownerOverrides || {});
-      const items = plan.items.map((i: any) => ({
-        msku: i.sku, quantity: i.qty, labelOwner: owners[i.sku].labelOwner, prepOwner: owners[i.sku].prepOwner,
-      }));
       const address: any = { ...a, countryCode: a.countryCode || "US" };
       for (const k of Object.keys(address)) if (address[k] === "" || address[k] === null) delete address[k];
-      const b = await call(S, "POST", `${BASE}/inboundPlans`, null, {
-        destinationMarketplaces: [S.amz.marketplaceId], sourceAddress: address, items, name: plan.name.slice(0, 40),
-      });
+      let items: any[] = [], b: any;
+      for (let attempt = 0; ; attempt++) {
+        const owners = await ownersFor(S, plan.items.map((i: any) => ({ sku: i.sku, fnsku: i.fnsku || i.cur_fnsku })),
+          data.prepDefault || S.setting("prep_default", "NONE"), data.ownerOverrides || {});
+        items = plan.items.map((i: any) => ({
+          msku: i.sku, quantity: i.qty, labelOwner: owners[i.sku].labelOwner, prepOwner: owners[i.sku].prepOwner,
+        }));
+        try {
+          b = await call(S, "POST", `${BASE}/inboundPlans`, null, {
+            destinationMarketplaces: [S.amz.marketplaceId], sourceAddress: address, items, name: plan.name.slice(0, 40),
+          });
+          break;
+        } catch (e: any) {
+          // "MSKU requires labelOwner but NONE was assigned. Accepted values: [AMAZON, SELLER]": take Amazon's word
+          // for it (seller does it when allowed), remember it on this plan, and send again
+          const fixes = [...String(e.message).matchAll(/(\S+) requires (labelOwner|prepOwner) but (\w+) was assigned\. Accepted values: \[([^\]]*)\]/g)];
+          if (!fixes.length || attempt >= 2) throw e;
+          data.ownerOverrides = { ...(data.ownerOverrides || {}) };
+          for (const [, sku, field, , accepted] of fixes) {
+            const ok = accepted.split(/[\s,]+/).filter(Boolean);
+            data.ownerOverrides[sku] = { ...(data.ownerOverrides[sku] || {}), [field]: ok.includes("SELLER") ? "SELLER" : ok[0] };
+          }
+          saveData(S, id, data);
+        }
+      }
       S.run(`UPDATE ship_plans SET inbound_plan_id=?, status='creating', updated_at=? WHERE id=?`, b.inboundPlanId, Date.now(), id);
       data.itemOwners = Object.fromEntries(items.map((x: any) => [x.msku, { labelOwner: x.labelOwner, prepOwner: x.prepOwner }]));
       saveData(S, id, data);
