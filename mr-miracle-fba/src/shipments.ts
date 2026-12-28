@@ -154,11 +154,13 @@ export function shipmentList(S: Store) {
   // plans that don't have an Amazon shipment yet (drafts, looking for warehouse, …)
   const linked = new Set(rows.filter((r) => r.planId).map((r) => r.planId));
   for (const p of planById.values()) {
-    if (linked.has(p.id) || p.status === "cancelled" && !p.inbound_plan_id) continue;
+    if (linked.has(p.id) || ["cancelled", "deleted"].includes(p.status) && !p.inbound_plan_id) continue;
+    // cancelled before Amazon gave an FBA shipment ID (older plans were marked cancelled): that's a deleted plan
+    const del = p.status === "deleted" || (p.status === "cancelled" && !(p.data.shipments || []).some((x: any) => x.confirmationId));
     if ((p.data.shipments || []).some((x: any) => x.confirmationId && rows.some((r) => r.id === x.confirmationId))) continue;
     const items = S.all(`SELECT sku, qty FROM ship_items WHERE plan_id=?`, p.id).map((x) => ({ sku: x.sku, shipped: x.qty, received: 0, asin: prods.get(x.sku)?.asin || null, title: prods.get(x.sku)?.title || "", fnsku: null }));
     rows.push({
-      kind: "plan", id: `PLAN-${p.id}`, name: p.name, status: p.status === "cancelled" ? "CANCELLED" : "DRAFT", planStatus: p.status, destination: (p.data.target?.warehouses || []).join("/") || "",
+      kind: "plan", id: `PLAN-${p.id}`, name: p.name, status: del ? "DELETED" : p.status === "cancelled" ? "CANCELLED" : "DRAFT", planStatus: del ? "deleted" : p.status, destination: (p.data.target?.warehouses || []).join("/") || "",
       from: "", skus: items.length, units: items.reduce((a: number, x: any) => a + x.shipped, 0), received: 0, boxes: null, boxed: null, planId: p.id,
       submittedBy: p.created_by || "", note: p.data.note || "", shippingCost: p.data.shippingPrice ?? null, created: new Date(p.created_at).toISOString().slice(0, 10),
       updatedAt: p.updated_at, value: items.reduce((a: number, x: any) => a + (prods.get(x.sku)?.price || 0) * x.shipped, 0), items,

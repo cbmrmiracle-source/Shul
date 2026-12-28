@@ -16,7 +16,7 @@ import { adsRoutes, adsTick } from "./ads";
 import { maybeSendRecordEmail, recordRoutes } from "./records";
 import { scanEnabled, scanRoutes } from "./scan";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
-import { DEFAULT_TARGET, scanLocations, ShipError, WAREHOUSE_ACTIONS, createDraft, destinationItems, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
+import { DEFAULT_TARGET, scanLocations, setPrep, ShipError, WAREHOUSE_ACTIONS, createDraft, destinationItems, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
 
 
@@ -874,7 +874,7 @@ export class Store extends DurableObject {
       }
       if (!sub && method === "DELETE") {
         const p = getPlan(this, id);
-        if (p.inbound_plan_id && !["cancelled", "draft"].includes(p.status)) throw new HttpError(400, "Cancel the plan in Amazon first.");
+        if (p.inbound_plan_id && !["cancelled", "deleted", "draft"].includes(p.status)) throw new HttpError(400, "Cancel the plan in Amazon first.");
         this.run(`DELETE FROM ship_items WHERE plan_id=?`, id);
         this.run(`DELETE FROM ship_plans WHERE id=?`, id);
         this.run(`UPDATE send_items SET plan_id=NULL WHERE plan_id=?`, id); // its send-list lines can go into a new shipment
@@ -882,8 +882,21 @@ export class Store extends DurableObject {
       }
       if (sub === "prep" && method === "GET") {
         const p = getPlan(this, id);
+        if (q.get("skus")) { // products not on the plan yet (being added)
+          const list = q.get("skus")!.split(",").filter(Boolean).slice(0, 100).map((sku) => ({ sku, fnsku: this.one(`SELECT fnsku FROM products WHERE sku=?`, sku)?.fnsku }));
+          return ownersFor(this, list, p.data.prepDefault || this.setting("prep_default", "NONE"), p.data.ownerOverrides || {});
+        }
         return ownersFor(this, p.items.map((i: any) => ({ sku: i.sku, fnsku: i.fnsku || i.cur_fnsku })),
           q.get("default") || p.data.prepDefault || this.setting("prep_default", "NONE"), p.data.ownerOverrides || {});
+      }
+      if (sub === "prep" && method === "POST") { // prep category / types → Seller Central
+        if (!["admin", "manager"].includes(me.role)) throw new HttpError(403, "Only a manager or admin can change prep details in Seller Central.");
+        const b = await body();
+        this.audit(who, "ship.prep", { plan: id, items: b.items });
+        try { await setPrep(this, b.items || []); } catch (e: any) { if (e instanceof ShipError) throw new HttpError(400, e.message); throw e; }
+        const p = getPlan(this, id);
+        return ownersFor(this, p.items.map((i: any) => ({ sku: i.sku, fnsku: i.fnsku || i.cur_fnsku })),
+          p.data.prepDefault || this.setting("prep_default", "NONE"), p.data.ownerOverrides || {});
       }
       if (sub === "items" && method === "PUT") { const b = await body(); setItems(this, id, b.items || []); return getPlan(this, id); }
       if (sub === "step" && method === "POST") {

@@ -518,6 +518,7 @@ export async function ownersFor(S: Store, items: { sku: string; fnsku?: string }
     out[it.sku] = {
       prepOwner, labelOwner, prepFixed: !!prepFixed, labelFixed: !!labelFixed, mustMatch: d.allOwnersConstraint === "MUST_MATCH",
       prepTypes: (d.prepTypes || []).filter((t: string) => t !== "ITEM_LABELING"), prepCategory: d.prepCategory || null, known: !!details[it.sku],
+      allPrepTypes: d.prepTypes || [],
     };
   }
   return out;
@@ -638,6 +639,19 @@ export async function step(S: Store, id: number, action: string, args: any) {
     case "check": {
       need(pid && ["targeting", "found"].includes(plan.status), "Nothing to check at this stage.");
       return checkPlacement(S, id);
+    }
+
+    case "edit_items": {
+      // products can change until Amazon gives the FBA shipment ID (warehouses confirmed). Amazon can't edit the
+      // products of an inbound plan, so a plan already in Amazon is cancelled (free) and sent again with the new list.
+      need(["draft", "creating", "targeting", "found"].includes(plan.status) && !data.placementOptionId,
+        "The FBA shipment ID already exists — products can't be changed here any more.");
+      const list = (args.items || []).filter((x: any) => x.sku && Number(x.qty) > 0);
+      need(list.length, "A shipment needs at least one product.");
+      if (plan.status === "draft") { setItems(S, id, list); return getPlan(S, id); }
+      await step(S, id, "reopen", {});
+      setItems(S, id, list);
+      return step(S, id, "create", {});
     }
 
     case "scan": { // try locations now: one runs right away, more are queued (one a minute)
@@ -862,10 +876,34 @@ export async function step(S: Store, id: number, action: string, args: any) {
         const c = await call(S, "PUT", `${BASE}/inboundPlans/${pid}/cancellation`);
         if (c.operationId) await waitOp(S, c.operationId, "Cancelling");
       }
-      saveData(S, id, data, "cancelled");
+      // never got an FBA shipment ID from Amazon: it's deleted (hidden from All), not a cancelled shipment
+      const hadId = (data.shipments || []).some((x: any) => x.confirmationId);
+      saveData(S, id, data, hadId ? "cancelled" : "deleted");
       updScan(S, id, (x) => { x.queue = []; if (x.auto) x.auto.on = false; });
       return getPlan(S, id);
     }
   }
   throw new ShipError(`Unknown step ${action}`);
+}
+
+// ---------- prep classification (Seller Central) ----------
+
+export const PREP_CATEGORIES = ["NONE", "ADULT", "BABY", "FC_PROVIDED", "FRAGILE", "GRANULAR", "HANGER", "LIQUID", "PERFORATED", "SET", "SHARP", "SMALL", "TEXTILE"];
+export const PREP_TYPES = ["ITEM_NO_PREP", "ITEM_LABELING", "ITEM_POLYBAGGING", "ITEM_BUBBLEWRAP", "ITEM_TAPING", "ITEM_BLACK_SHRINKWRAP", "ITEM_BOXING",
+  "ITEM_CAP_SEALING", "ITEM_DEBUNDLE", "ITEM_HANG_GARMENT", "ITEM_REMOVE_HANG_GARMENT", "ITEM_SETCREAT", "ITEM_SETSTK", "ITEM_SIOC", "ITEM_SUFFOSTK", "ITEM_BLANKSTK"];
+
+/** Saves the prep category / prep types of SKUs in Seller Central (Amazon checks the combination). */
+export async function setPrep(S: Store, list: { sku: string; prepCategory: string; prepTypes: string[] }[]) {
+  if (!list.length) throw new ShipError("Nothing to save.");
+  for (const x of list) {
+    if (!PREP_CATEGORIES.includes(x.prepCategory)) throw new ShipError(`Unknown prep category ${x.prepCategory}.`);
+    const bad = (x.prepTypes || []).filter((t) => !PREP_TYPES.includes(t));
+    if (bad.length) throw new ShipError(`Unknown prep type ${bad.join(", ")}.`);
+    if (!(x.prepTypes || []).length) throw new ShipError(`Pick at least one prep type for ${x.sku} (No prep if none).`);
+  }
+  const b = await call(S, "POST", `${BASE}/items/prepDetails`, null, {
+    marketplaceId: S.amz.marketplaceId, mskuPrepDetails: list.map((x) => ({ msku: x.sku, prepCategory: x.prepCategory, prepTypes: x.prepTypes })),
+  });
+  if (b.operationId) await waitOp(S, b.operationId, "Saving prep details in Seller Central");
+  return { ok: true };
 }

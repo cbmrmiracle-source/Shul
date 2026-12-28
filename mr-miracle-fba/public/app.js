@@ -1306,10 +1306,14 @@ PAGES.sellers = async (el) => {
 
 // ---------------- shipping (FBA inbound, "plan then pack") ----------------
 const SHIP_STEPS = [["plan", "1. Plan"], ["find", "2. Find warehouse"], ["boxes", "3. Boxes & labels"], ["freight", "4. Freight"], ["done", "5. Ready"]];
-const STATUS_STEP = { draft: "plan", creating: "plan", targeting: "find", found: "find", boxes: "boxes", freight: "freight", confirmed: "done", cancelled: "done" };
+const STATUS_STEP = { draft: "plan", creating: "plan", targeting: "find", found: "find", boxes: "boxes", freight: "freight", confirmed: "done", cancelled: "done", deleted: "done" };
 const STATUS_LABEL = { draft: ["Draft", ""], creating: ["Creating…", "info"], targeting: ["Looking for warehouse", "info"], found: ["Warehouse found!", "good"],
-  boxes: ["Enter boxes", "warn"], freight: ["Book freight", "warn"], confirmed: ["Ready to ship", "good"], cancelled: ["Cancelled", "bad"] };
+  boxes: ["Enter boxes", "warn"], freight: ["Book freight", "warn"], confirmed: ["Ready to ship", "good"], cancelled: ["Cancelled", "bad"], deleted: ["Deleted", "bad"] };
 const canSpend = () => state.me && ["admin", "manager"].includes(state.me.role);
+const PREP_CATS = ["NONE", "ADULT", "BABY", "FC_PROVIDED", "FRAGILE", "GRANULAR", "HANGER", "LIQUID", "PERFORATED", "SET", "SHARP", "SMALL", "TEXTILE"];
+const PREP_TYPES = ["ITEM_NO_PREP", "ITEM_LABELING", "ITEM_POLYBAGGING", "ITEM_BUBBLEWRAP", "ITEM_TAPING", "ITEM_BLACK_SHRINKWRAP", "ITEM_BOXING", "ITEM_CAP_SEALING", "ITEM_DEBUNDLE", "ITEM_HANG_GARMENT", "ITEM_REMOVE_HANG_GARMENT", "ITEM_SETCREAT", "ITEM_SETSTK", "ITEM_SIOC", "ITEM_SUFFOSTK", "ITEM_BLANKSTK"];
+// usual prep for a category (a starting point — Amazon has the final say)
+const PREP_SUGGEST = { NONE: ["ITEM_NO_PREP"], FRAGILE: ["ITEM_BUBBLEWRAP"], LIQUID: ["ITEM_POLYBAGGING"], GRANULAR: ["ITEM_POLYBAGGING"], PERFORATED: ["ITEM_POLYBAGGING"], TEXTILE: ["ITEM_POLYBAGGING"], BABY: ["ITEM_POLYBAGGING"], SMALL: ["ITEM_POLYBAGGING"], SHARP: ["ITEM_BUBBLEWRAP"], ADULT: ["ITEM_BLACK_SHRINKWRAP"], SET: ["ITEM_SETCREAT"], HANGER: ["ITEM_HANG_GARMENT"], FC_PROVIDED: ["ITEM_NO_PREP"] };
 const canShip = () => state.me && ["admin", "manager", "warehouse"].includes(state.me.role);
 const optFee = (o) => (o.fees || []).reduce((s, f) => s + (f.value?.amount || 0), 0) - (o.discounts || []).reduce((s, f) => s + (f.value?.amount || 0), 0);
 
@@ -1514,10 +1518,10 @@ function pasteBox(onDone, title = "New shipment", button = "Create shipment") {
   $("#pok", m.el).onclick = async () => { try { await onDone(parsed.items); m.close(); } catch (e) { toast(e.message, true); } };
 }
 
-const SHIP_TABS = [["all", "All"], ["drafts", "Drafts"], ["working", "Working"], ["transit", "In transit"], ["receiving", "Receiving"], ["closed", "Closed"], ["cancelled", "Cancelled"]];
-const tabOf = (r) => r.kind === "plan" ? (r.status === "CANCELLED" ? "cancelled" : "drafts")
+const SHIP_TABS = [["all", "All"], ["drafts", "Drafts"], ["working", "Working"], ["transit", "In transit"], ["receiving", "Receiving"], ["closed", "Closed"], ["cancelled", "Cancelled"], ["deleted", "Deleted"]];
+const tabOf = (r) => r.status === "DELETED" ? "deleted" : r.kind === "plan" ? (r.status === "CANCELLED" ? "cancelled" : "drafts")
   : ["WORKING", "READY_TO_SHIP"].includes(r.status) ? "working" : ["SHIPPED", "IN_TRANSIT", "DELIVERED", "CHECKED_IN"].includes(r.status) ? "transit"
-  : r.status === "RECEIVING" ? "receiving" : r.status === "CLOSED" ? "closed" : ["CANCELLED", "DELETED"].includes(r.status) ? "cancelled" : "working";
+  : r.status === "RECEIVING" ? "receiving" : r.status === "CLOSED" ? "closed" : r.status === "CANCELLED" ? "cancelled" : "working";
 const ST_BADGE = { WORKING: "info", READY_TO_SHIP: "info", SHIPPED: "info", IN_TRANSIT: "info", DELIVERED: "info", CHECKED_IN: "info", RECEIVING: "warn", CLOSED: "good", CANCELLED: "bad", DELETED: "bad", ERROR: "bad", DRAFT: "" };
 const stLabel = (r) => r.kind === "plan" ? (STATUS_LABEL[r.planStatus]?.[0] || "Draft") : r.status.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 
@@ -1530,7 +1534,7 @@ PAGES.shipping = async (el, params) => {
   const f = { dest: "", from: "", to: "", by: "", note: "", src: "" };
   const fcs = () => [...new Set(data.rows.map((r) => r.destination).filter(Boolean))].sort();
   const users = () => [...new Set(data.rows.map((r) => r.submittedBy).filter(Boolean))].sort();
-  const filtered = () => data.rows.filter((r) => (tab === "all" || tabOf(r) === tab)
+  const filtered = () => data.rows.filter((r) => (tab === "all" ? tabOf(r) !== "deleted" : tabOf(r) === tab)
     && (!term || (r.id + " " + r.name + " " + r.destination + " " + (r.note || "") + " " + r.items.map((x) => `${x.sku} ${x.asin || ""} ${x.fnsku || ""}`).join(" ")).toLowerCase().includes(term))
     && (!f.dest || r.destination === f.dest) && (!f.from || (r.created || "") >= f.from) && (!f.to || (r.created || "") <= f.to)
     && (!f.by || r.submittedBy === f.by) && (!f.note || (f.note === "with" ? !!r.note : !r.note))
@@ -1538,7 +1542,7 @@ PAGES.shipping = async (el, params) => {
   const draw = () => {
     $("#synced").textContent = data.syncedAt ? `Synced with Amazon ${ago(data.syncedAt)}` : "Loading shipments from Amazon…";
     const rows = filtered();
-    const counts = Object.fromEntries(SHIP_TABS.map(([k]) => [k, data.rows.filter((r) => k === "all" || tabOf(r) === k).length]));
+    const counts = Object.fromEntries(SHIP_TABS.map(([k]) => [k, data.rows.filter((r) => k === "all" ? tabOf(r) !== "deleted" : tabOf(r) === k).length]));
     $("#body").innerHTML = `<div class="card" style="padding:0 16px"><div class="tabs" style="margin:0">${SHIP_TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${l} <span class="faint">${counts[k]}</span></button>`).join("")}</div></div>
       <div class="card"><div class="row between">
         <div class="row">
@@ -1712,6 +1716,8 @@ async function shipPlanPage(el, id) {
     catch (e) { toast(e.message.split("\n")[0], true); p = await GET(`/ship/plans/${id}`); }
     render();
   };
+  let pending = null, prepInfo = null;   // unsent product edits; prep details from Seller Central
+  const addedInfo = new Map();
   const labelUrl = (sid, kind) => `/api/ship/plans/${id}/labels?shipmentId=${encodeURIComponent(sid)}&kind=${kind}`;
   const render = async () => {
     const cur = STATUS_STEP[p.status] || "plan";
@@ -1720,39 +1726,106 @@ async function shipPlanPage(el, id) {
     const d = p.data || {};
     const units = p.items.reduce((s, i) => s + i.qty, 0);
     const fbaIds = (d.shipments || []).map((x) => x.confirmationId).filter(Boolean);
+    const hasFbaId = fbaIds.length > 0;
+    const editable = p.status === "draft" ? canShip() : canSpend() && ["creating", "targeting", "found"].includes(p.status) && !d.placementOptionId;
+    if (!editable) pending = null;
     el.innerHTML = header(esc(fbaIds.length ? fbaIds.join(" + ") : p.name), `${fbaIds.length && p.name !== fbaIds.join(" + ") ? esc(p.name) + " · " : ""}<span class="badge ${sc}">${sl}</span> · ${p.items.length} products · ${fmtN(units)} units · target <b>${esc((d.target?.warehouses || [d.target?.warehouse || "HEA2"]).join(", "))}</b>${p.inbound_plan_id ? ` · <a target="_blank" rel="noopener" href="https://sellercentral.amazon.com/fba/sendtoamazon?wf=${encodeURIComponent(p.inbound_plan_id)}">Seller Central</a>` : ""}`,
       `<a class="btn" href="#/shipping">← All shipments</a><button id="pick">Pick list</button><button id="ul">FNSKU labels (Letter)</button>
-       ${canSpend() && p.status !== "cancelled" && p.inbound_plan_id ? `<button class="danger" id="cancel">Cancel in Amazon</button>` : ""}
+       ${canSpend() && !["cancelled", "deleted"].includes(p.status) && p.inbound_plan_id ? `<button class="danger" id="cancel">${hasFbaId ? "Cancel in Amazon" : "Delete"}</button>` : ""}
        ${canSpend() && (p.status === "draft" || p.status === "cancelled") ? `<button class="danger" id="del">Delete</button>` : ""}`) + `
       <div id="sumbar"></div>
       <div class="steps">${SHIP_STEPS.map(([k, l], i) => `<span class="st ${p.status === "cancelled" ? "" : i < curIdx || p.status === "confirmed" ? "done" : i === curIdx ? "cur" : ""}">${l}</span>`).join("")}</div>
       ${d.sourceFix?.error ? `<div class="banner bad"><div class="txt" style="white-space:pre-wrap"><b>The ship-from address couldn't be switched back to ${esc(p.address?.city || "your address")}.</b> These shipments were found by searching from ${esc(d.probeAddress?.city || "another city")}. Fix the ship-from in Seller Central before booking a carrier.\n${esc(d.sourceFix.error)}</div></div>` : ""}
       ${p.last_error ? `<div class="banner bad"><div class="txt" style="white-space:pre-wrap"><b>Amazon reported a problem:</b>\n${esc(p.last_error)}</div></div>` : ""}
       <div id="stepbox"></div>
-      <div class="card flush"><div class="card-h"><h2>Products</h2>${p.status === "draft" && canShip() ? `<button id="paste">Paste more lines</button>` : ""}</div><div id="items"></div></div>`;
+      <div class="card flush"><div class="card-h"><h2>Products</h2>${editable ? `<div class="row"><button id="addp" class="primary">+ Add product</button><button id="paste">Paste lines</button></div>` : ""}</div>
+        ${pending ? `<div class="banner warn" style="margin:0 14px 10px"><div class="txt"><b>Products changed — not sent to Amazon yet.</b> Amazon can't edit a plan's products, so saving cancels the current plan in Seller Central (no charge — no warehouse confirmed yet) and sends it again with this list. The warehouse search starts over.</div>
+          <div class="row"><button id="pdis">Discard</button><button class="primary" id="psave">Save &amp; resend to Amazon</button></div></div>` : ""}
+        <div id="items"></div></div>`;
     drawSummary();
-    const editable = p.status === "draft" && canShip();
+    if (pending && prepInfo && pending.some((x) => !prepInfo[x.sku]) && !prepInfo._loading) { // new products: fetch their prep too
+      prepInfo._loading = 1; GET(`/ship/plans/${id}/prep?skus=${encodeURIComponent(pending.map((x) => x.sku).join(","))}`).then((r) => { prepInfo = { ...prepInfo, ...r, _loading: 0 }; if ($("#items")) render(); }).catch(() => {});
+    }
+    if (prepInfo === null && p.items.length) { prepInfo = {}; GET(`/ship/plans/${id}/prep`).then((r) => { prepInfo = r || {}; if ($("#items")) render(); }).catch(() => { prepInfo = { _err: 1 }; }); }
+    const shownItems = pending || p.items;
     table($("#items"), [
       { k: "sku", l: "Product", f: (i) => prodCell({ ...i, asin: i.asin || i.cur_asin }), cls: "prod" },
       { k: "fnsku", l: "FNSKU", f: (i) => `<span class="mono">${esc(i.fnsku || i.cur_fnsku || "")}</span>` },
       { k: "fulfillable", l: "Sellable in FBA", n: 1, f: (i) => fmtN(i.fulfillable) },
       { k: "box", l: "Usual box", f: (i) => i.units_per_box ? `<span class="small">${i.units_per_box}/box · ${i.length}×${i.width}×${i.height} in · ${i.weight} lb</span>` : `<span class="faint small">—</span>` },
+      { k: "prep", l: "Prep (Seller Central)", noSort: 1, f: (i) => { const x = prepInfo?.[i.sku]; if (!x) return `<span class="faint small">${prepInfo?._err ? "—" : "…"}</span>`;
+        return `<span class="small">${esc(x.prepCategory ? x.prepCategory.replace(/_/g, " ").toLowerCase() : "not set")}${(x.prepTypes || []).length ? ` · ${esc(x.prepTypes.map((t) => t.replace(/^ITEM_/, "").replace(/_/g, " ").toLowerCase()).join(", "))}` : ""}</span>
+          <div class="small faint">label: ${esc(x.labelOwner.toLowerCase())} · prep: ${esc(x.prepOwner.toLowerCase())}</div>${canSpend() ? `<button class="sm" data-prep="${esc(i.sku)}">Edit prep</button>` : ""}`; } },
       { k: "qty", l: "Qty", n: 1, f: (i) => editable ? `<input class="w-num" type="number" min="0" data-q="${esc(i.sku)}" value="${i.qty}">` : `<b>${fmtN(i.qty)}</b>` },
       { k: "lab", l: "FNSKU labels", noSort: 1, f: (i) => `<button class="sm" data-lab="${esc(i.sku)}">Print ${fmtN(i.qty)}</button>` },
       { k: "x", l: "", noSort: 1, f: (i) => editable ? `<button class="sm danger" data-rm="${esc(i.sku)}">Remove</button>` : "" },
-    ], p.items, {
+    ], shownItems, {
       sort: "sku", dir: 1, tall: false, after: (t) => {
+        $$("[data-prep]", t).forEach((b) => b.onclick = () => editPrep(b.dataset.prep));
         $$("[data-lab]", t).forEach((b) => b.onclick = () => window.open(`/api/ship/plans/${id}/unit-labels?sku=${encodeURIComponent(b.dataset.lab)}&type=letter`, "_blank"));
-        $$("[data-q]", t).forEach((i) => i.onchange = () => saveItems(p.items.map((x) => ({ sku: x.sku, qty: x.sku === i.dataset.q ? Number(i.value) : x.qty }))));
-        $$("[data-rm]", t).forEach((b) => b.onclick = () => saveItems(p.items.filter((x) => x.sku !== b.dataset.rm).map((x) => ({ sku: x.sku, qty: x.qty }))));
+        $$("[data-q]", t).forEach((i) => i.onchange = () => saveItems(shownItems.map((x) => ({ sku: x.sku, qty: x.sku === i.dataset.q ? Number(i.value) : x.qty }))));
+        $$("[data-rm]", t).forEach((b) => b.onclick = () => saveItems(shownItems.filter((x) => x.sku !== b.dataset.rm).map((x) => ({ sku: x.sku, qty: x.qty }))));
       },
     });
-    const saveItems = async (items) => { try { p = await api("PUT", `/ship/plans/${id}/items`, { items }); render(); } catch (e) { toast(e.message, true); } };
-    if ($("#paste")) $("#paste").onclick = () => pasteBox(async (add) => {
-      const m = new Map(p.items.map((x) => [x.sku, x.qty]));
+    // draft: saved straight away. In Amazon already (no FBA ID yet): collected here, then "Save & resend"
+    const saveItems = async (items) => {
+      items = items.filter((x) => x.qty > 0);
+      if (p.status !== "draft") {
+        const info = new Map([...addedInfo.values(), ...p.items, ...(pending || [])].map((x) => [x.sku, x]));
+        pending = items.map((x) => ({ ...(info.get(x.sku) || { sku: x.sku }), sku: x.sku, qty: x.qty }));
+        return render();
+      }
+      try { p = await api("PUT", `/ship/plans/${id}/items`, { items }); if (items.some((x) => prepInfo && !prepInfo[x.sku])) prepInfo = null; render(); } catch (e) { toast(e.message, true); }
+    };
+    const addLines = (add) => {
+      const m = new Map(shownItems.map((x) => [x.sku, x.qty]));
       for (const a of add) m.set(a.sku, (m.get(a.sku) || 0) + a.qty);
-      await saveItems([...m].map(([sku, qty]) => ({ sku, qty })));
+      return saveItems([...m].map(([sku, qty]) => ({ sku, qty })));
+    };
+    if ($("#paste")) $("#paste").onclick = () => pasteBox(async (add) => {
+      for (const a of add) addedInfo.set(a.sku, a);
+      await addLines(add);
     }, "Add products", "Add to shipment");
+    if ($("#addp")) $("#addp").onclick = () => {
+      const m = modal(`<h2>Add a product</h2><div class="form-grid">
+        <label class="f" style="grid-column:1/-1">SKU or ASIN<input id="ap-id" placeholder="MrM 12OZ Foam Cups 100 PK w Lids or B0CXW4Z463"></label>
+        <label class="f">Quantity (units)<input id="ap-q" type="number" min="1"></label></div><div id="ap-r" class="small" style="margin-top:6px"></div>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="ap-ok">Add</button></div>`);
+      $("#ap-id", m.el).focus();
+      $("#ap-ok", m.el).onclick = async () => {
+        const term = $("#ap-id", m.el).value.trim(), q = Math.round(Number($("#ap-q", m.el).value));
+        if (!term || !(q > 0)) return toast("Enter a SKU or ASIN and a quantity.", true);
+        try {
+          const r = await api("POST", "/ship/parse", { text: `${term}\t${q}` });
+          if (!r.items.length) { $("#ap-r", m.el).innerHTML = `<span class="bad">${esc(r.bad[0]?.reason || "Not found.")}</span>`; return; }
+          for (const a of r.items) addedInfo.set(a.sku, a);
+          m.close(); await addLines(r.items.map((x) => ({ sku: x.sku, qty: x.qty })));
+          toast(`Added ${r.items.map((x) => x.sku).join(", ")}`);
+        } catch (e) { toast(e.message, true); }
+      };
+    };
+    if ($("#pdis")) $("#pdis").onclick = () => { pending = null; render(); };
+    if ($("#psave")) $("#psave").onclick = async () => {
+      if (!await confirmBox("Send the new product list to Amazon?", `<p><b>${pending.length}</b> products · <b>${fmtN(pending.reduce((a, x) => a + x.qty, 0))}</b> units.</p><p>The current plan is cancelled in Seller Central (no charge) and a new one is created with this list, from the same ship-from address. Then the warehouse search starts again.</p>`, "Save & resend")) return;
+      const b = $("#psave"); b.disabled = true; b.innerHTML = `<span class="spinner"></span> Sending to Amazon…`;
+      try { p = await shipStep(id, "edit_items", { items: pending.map((x) => ({ sku: x.sku, qty: x.qty })) }); pending = null; prepInfo = null; toast("Sent to Amazon with the new products"); }
+      catch (e) { toast(e.message.split("\n")[0], true); p = await GET(`/ship/plans/${id}`); if (p.status === "draft") pending = null; }
+      render();
+    };
+    const editPrep = (sku) => {
+      const x = prepInfo?.[sku] || {}, cur = x.allPrepTypes || x.prepTypes || [];
+      const m = modal(`<h2>Prep — ${esc(sku)}</h2><p class="small muted">Saved in Seller Central for this SKU, so every new shipment uses it. Amazon checks that the prep types fit the category and says if they don't.${p.inbound_plan_id && !hasFbaId ? " This shipment's plan in Amazon keeps the old prep until its products are sent again." : ""}</p>
+        <div class="form-grid"><label class="f" style="grid-column:1/-1">Prep category<select id="pc">${PREP_CATS.map((c) => `<option value="${c}" ${c === (x.prepCategory || "NONE") ? "selected" : ""}>${c.replace(/_/g, " ").toLowerCase()}</option>`).join("")}</select></label></div>
+        <div class="small" style="margin:10px 0 4px"><b>Prep types</b></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">${PREP_TYPES.map((t) => `<label class="chk small"><input type="checkbox" value="${t}" ${cur.includes(t) || (!cur.filter((c) => c !== "ITEM_LABELING").length && t === "ITEM_NO_PREP") ? "checked" : ""}> ${t.replace(/^ITEM_/, "").replace(/_/g, " ").toLowerCase()}</label>`).join("")}</div>
+        <div class="foot"><button data-close>Cancel</button><button class="primary" id="pk">Save to Seller Central</button></div>`);
+      $("#pc", m.el).onchange = () => { const sug = PREP_SUGGEST[$("#pc", m.el).value]; if (sug) $$("input[type=checkbox]", m.el).forEach((c) => c.checked = sug.includes(c.value) || (c.value === "ITEM_LABELING" && c.checked)); };
+      $("#pk", m.el).onclick = async () => {
+        const types = $$("input[type=checkbox]:checked", m.el).map((c) => c.value);
+        const b = $("#pk", m.el); b.disabled = true; b.textContent = "Saving in Seller Central…";
+        try { prepInfo = await api("POST", `/ship/plans/${id}/prep`, { items: [{ sku, prepCategory: $("#pc", m.el).value, prepTypes: types }] }); m.close(); toast("Prep saved in Seller Central"); render(); }
+        catch (e) { b.disabled = false; b.textContent = "Save to Seller Central"; toast(e.message.split("\n")[0], true); }
+      };
+    };
     $("#ul").onclick = () => window.open(`/api/ship/plans/${id}/unit-labels?type=letter`, "_blank");
     $("#pick").onclick = () => {
       const w = window.open("", "_blank");
@@ -1763,7 +1836,9 @@ async function shipPlanPage(el, id) {
         </table><script>window.print()<\/script>`);
       w.document.close();
     };
-    if ($("#cancel")) $("#cancel").onclick = () => run("cancel", {}, "Cancel this shipment in Amazon?", "The inbound plan and its shipments are cancelled in Seller Central. This can't be undone.", "Cancel shipment");
+    if ($("#cancel")) $("#cancel").onclick = () => hasFbaId
+      ? run("cancel", {}, "Cancel this shipment in Amazon?", "The inbound plan and its shipments are cancelled in Seller Central. This can't be undone.", "Cancel shipment")
+      : run("cancel", {}, "Delete this shipment?", "Amazon hasn't given it an FBA shipment ID yet, so its plan in Seller Central is cancelled (no charge) and the shipment is marked <b>Deleted</b>. It's hidden from All — you can still find it under the Deleted tab.", "Delete shipment");
     if ($("#del")) $("#del").onclick = async () => {
       if (!await confirmBox("Delete this shipment?", "It's removed from this system.", "Delete")) return;
       await api("DELETE", `/ship/plans/${id}`); location.hash = "#/shipping";
@@ -2466,7 +2541,7 @@ async function shipPlanPage(el, id) {
   // ---- 5. done ----
   const drawDone = (box, d) => {
     const sh = d.shipments || [];
-    box.innerHTML = `<div class="card"><div class="card-h"><h2>${p.status === "cancelled" ? "Cancelled" : "Ready to ship"}</h2>${p.inbound_plan_id && canShip() ? `<button id="rf">Refresh from Amazon</button>` : ""}</div>
+    box.innerHTML = `<div class="card"><div class="card-h"><h2>${p.status === "cancelled" ? "Cancelled" : p.status === "deleted" ? "Deleted" : "Ready to ship"}</h2>${p.inbound_plan_id && canShip() ? `<button id="rf">Refresh from Amazon</button>` : ""}</div>
       ${sh.map((s) => `<div class="card" style="padding:12px"><div class="row between"><div><b>${esc(s.confirmationId || s.shipmentId)}</b> → <b>${esc(s.warehouse || "")}</b> <span class="small muted">${esc(s.city || "")} ${esc(s.state || "")} · ${fmtN(s.boxCount || 0)} boxes ${s.freight?.pallets ? `· ${s.freight.pallets} pallets` : ""} ${s.status ? "· " + esc(s.status) : ""}</span></div>
         ${p.status === "confirmed" ? `<div class="row">${labelButtons(s, d.freightMode === "freight")}</div>` : ""}</div></div>`).join("") || `<p class="muted">No shipments.</p>`}
       ${d.placementFee !== undefined ? `<p class="small muted">Placement fee ${fmt$(d.placementFee)}</p>` : ""}</div>`;
