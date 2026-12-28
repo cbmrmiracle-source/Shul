@@ -3033,6 +3033,44 @@ function moveCols(withProduct) {
 // ---------------- SKUs & mappings ----------------
 PAGES["inv-skus"] = async (el) => {
   let rows = await GET("/inv/skus"), prods = null, term = "", f = "active";
+  // FNSKU unit labels for stock being packed that isn't on a send list yet (same labels as the lists)
+  const printSkuLabels = () => {
+    const withFn = rows.filter((r) => r.fnsku).sort((a, b) => (/active/i.test(b.status || "") ? 1 : 0) - (/active/i.test(a.status || "") ? 1 : 0) || a.sku.localeCompare(b.sku));
+    let fmtU = (() => { try { return localStorage.getItem("mm-unitfmt") || "30"; } catch { return "30"; } })();
+    const m = modal(`<h2>Print SKU labels</h2><p class="small muted">FNSKU labels for units being packed that aren't on a list yet. Pick the SKU or ASIN — start typing to search.</p>
+      <div class="form-grid">
+        <label class="f" style="grid-column:1/-1">SKU or ASIN<input id="sl-id" list="sl-opts" placeholder="Type a SKU, ASIN or product name" autocomplete="off"></label>
+        <datalist id="sl-opts">${withFn.map((r) => `<option value="${esc(r.sku)}" label="${esc(`${r.asin || ""} · ${r.fnsku} · ${(r.title || "").slice(0, 70)}`)}"></option>${r.asin ? `<option value="${esc(r.asin)}" label="${esc(`${r.sku} · ${(r.title || "").slice(0, 70)}`)}"></option>` : ""}`).join("")}</datalist>
+        <label class="f">Number of labels<input id="sl-q" type="number" min="1" value="30"></label>
+        <label class="f">Template<select id="sl-f"><option value="30" ${fmtU === "30" ? "selected" : ""}>30 per page (Avery 5160, 2⅝ × 1 in)</option><option value="thermal" ${fmtU === "thermal" ? "selected" : ""}>Thermal (one label each)</option></select></label>
+      </div>
+      <div id="sl-pick" style="margin-top:10px"></div>
+      <div class="foot"><button data-close>Cancel</button><button class="primary" id="sl-ok" disabled>Print</button></div>`);
+    let chosen = null;
+    const find = () => {
+      const v = $("#sl-id", m.el).value.trim().toLowerCase();
+      const bySku = withFn.filter((r) => r.sku.toLowerCase() === v);
+      const hits = bySku.length ? bySku : withFn.filter((r) => (r.asin || "").toLowerCase() === v || r.fnsku.toLowerCase() === v);
+      chosen = hits.length === 1 ? hits[0] : null;
+      $("#sl-pick", m.el).innerHTML = !v ? "" : hits.length > 1
+        ? `<div class="small">That ASIN has ${hits.length} SKUs — pick one:</div>${hits.map((r) => `<label class="chk small" style="display:flex;margin-top:4px"><input type="radio" name="slr" value="${esc(r.sku)}"> <span class="mono">${esc(r.sku)}</span> · ${esc(r.fnsku)} · ${esc(r.status || "")}</label>`).join("")}`
+        : chosen ? `<div class="row" style="gap:10px">${thumb(chosen.image, 40)}<div><b>${esc(chosen.title || chosen.sku)}</b><div class="small"><span class="mono">${esc(chosen.sku)}</span> · ${esc(chosen.asin || "")} · FNSKU <b class="mono">${esc(chosen.fnsku)}</b></div></div></div>`
+        : `<div class="small bad">No SKU with an FNSKU matches "${esc(v)}".</div>`;
+      $$("input[name=slr]", m.el).forEach((r) => r.onchange = () => { chosen = withFn.find((x) => x.sku === r.value); $("#sl-ok", m.el).disabled = !chosen; });
+      $("#sl-ok", m.el).disabled = !chosen;
+    };
+    $("#sl-id", m.el).oninput = find; $("#sl-id", m.el).focus();
+    $("#sl-ok", m.el).onclick = () => {
+      const n = Math.round(Number($("#sl-q", m.el).value));
+      if (!chosen || !(n > 0)) return toast("Pick a SKU and how many labels.", true);
+      if (n > 5000) return toast("That's over 5,000 labels — print fewer at a time.", true);
+      fmtU = $("#sl-f", m.el).value; try { localStorage.setItem("mm-unitfmt", fmtU); } catch {}
+      const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups for this site to print labels.", true);
+      m.close();
+      w.document.open(); w.document.write(unitLabelHtml({ items: [{ fnsku: chosen.fnsku, title: chosen.title || chosen.sku, qty: n }], fmt: fmtU })); w.document.close();
+      setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 400);
+    };
+  };
   const draw = () => {
     let list = rows;
     if (f === "active") list = list.filter((s) => /active/i.test(s.status || ""));
@@ -3041,7 +3079,7 @@ PAGES["inv-skus"] = async (el) => {
     if (f === "fba") list = list.filter((s) => s.fba > 0);
     if (term) list = list.filter((s) => (s.sku + " " + (s.asin || "") + " " + (s.fnsku || "") + " " + (s.title || "") + " " + s.mapped.map((x) => x.name).join(" ")).toLowerCase().includes(term));
     const cnt = (fn) => rows.filter(fn).length;
-    el.innerHTML = header("SKUs", "Your Amazon listings and the products each one is made of", `${canEdit() ? `<button id="upm">Upload mappings</button>` : ""}<button id="dlm">Download mappings</button><button id="dls">Download SKUs</button>`) + `
+    el.innerHTML = header("SKUs", "Your Amazon listings and the products each one is made of", `<button class="primary" id="skulbl">Print SKU Labels</button>${canEdit() ? `<button id="upm">Upload mappings</button>` : ""}<button id="dlm">Download mappings</button><button id="dls">Download SKUs</button>`) + `
       <div class="grid g4" style="margin-bottom:16px">${kpi("SKUs", fmtN(rows.length), `${fmtN(cnt((s) => /active/i.test(s.status || "")))} active`)}${kpi("Mapped", fmtN(cnt((s) => s.mapped.length)), `${fmtN(cnt((s) => s.mapped.length > 1))} kits`)}
         ${kpi("Not mapped", fmtN(cnt((s) => !s.mapped.length)), `${fmtN(cnt((s) => !s.mapped.length && s.fba > 0))} of them have FBA stock`)}${kpi("FBA units", fmtN(rows.reduce((a, s) => a + (s.fba || 0), 0)), "")}</div>
       <div class="card"><div class="row between"><div class="seg" id="seg">${[["active", "Active"], ["all", "All"], ["unmapped", "Not mapped"], ["kits", "Kits"], ["fba", "Has FBA stock"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -3061,6 +3099,7 @@ PAGES["inv-skus"] = async (el) => {
     $("#dls").onclick = () => downloadCsv(`skus-${todayLA()}.csv`, ["Sku", "Asin", "FnSku", "Title", "Status", "FulfillmentType", "FbaStock", "Price", "SkuCost", "ProductsMapped"],
       rows.map((s) => [s.sku, s.asin || "", s.fnsku || "", s.title || "", s.status || "", s.fulfillment || "", s.fba ?? "", s.price ?? "", s.cogs ?? s.mappedCost ?? "", s.mapped.map((x) => `${x.qty} x ${x.name}`).join(" + ")]));
     $("#dlm").onclick = async () => { const m = await GET("/inv/mappings"); downloadCsv(`mappings-${todayLA()}.csv`, ["Sku", "Qty", "Product", "Account"], m.map((x) => [x.sku, x.qty, x.product, "Mr Miracle"])); };
+    $("#skulbl").onclick = printSkuLabels;
     if ($("#upm")) $("#upm").onclick = () => uploadCsv("mappings", "Mappings", async () => { rows = await GET("/inv/skus"); draw(); });
   };
   const mapSku = async (s) => {
