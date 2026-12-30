@@ -2,7 +2,7 @@
 import type { Store } from "./store";
 import {
   InvError, PO_STATUSES, deduct, importStock, poBySkuCreate, poBySkuPreview, deductionPreview, ensureWarehouses, getPo, importCsv, move, posFromForecast, productStats,
-  receivePo, recalcPo, savePo, skuCosts, undoDeduct, reserveSince, transitList, clearTransit, IN_FBA,
+  receivePo, recalcPo, savePo, skuCosts, undoDeduct, reserveSince, transitList, clearTransit, IN_FBA, forecastDetail,
 } from "./inventory";
 import { randomToken } from "./util";
 import { parsePaste } from "./sendlists";
@@ -53,6 +53,8 @@ export async function invRoutes(S: Store, request: Request, path: string, method
       name, b.title || name, b.image || null, b.upc || null, num(b.avgCost), b.notes || null, b.tags || null, Date.now(), Date.now());
     return { ok: true, id: S.one(`SELECT id FROM inv_products WHERE name=?`, name).id };
   }
+  const fm = path.match(/^\/api\/inv\/products\/(\d+)\/forecast$/);
+  if (fm && method === "GET") { const r = forecastDetail(S, Number(fm[1])); need(r, "Product not found."); return r; }
   const pm = path.match(/^\/api\/inv\/products\/(\d+)$/);
   if (pm && method === "GET") {
     const id = Number(pm[1]);

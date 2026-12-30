@@ -2920,6 +2920,55 @@ function editProduct(p, done) {
   };
 }
 
+// Forecast breakdown at the bottom of a product page: same numbers as Purchasing → Forecasting, step by step.
+function drawForecastDetail(box, p, f) {
+  const R = f.rates, T = f.totals, S = f.stock, ss = f.seasonal;
+  const step = (nr, title, body) => `<div class="fc-step"><div class="fc-n">${nr}</div><div style="flex:1;min-width:0"><b>${title}</b><div class="small" style="margin-top:4px">${body}</div></div></div>`;
+  const totalU30 = T.sold30 || 0;
+  const skuTable = `<div class="tbl-wrap" style="margin-top:8px"><table class="t"><thead><tr><th>SKU</th><th>Status</th><th class="n">Units per SKU</th><th class="n">SKUs sold 7d</th><th class="n">14d</th><th class="n">30d</th><th class="n">Product units 30d</th><th class="n">Share</th></tr></thead><tbody>
+    ${f.bySku.map((x) => `<tr><td><span class="mono small">${esc(x.sku)}</span><div class="small faint">${esc(x.asin || "")} ${esc((x.title || "").slice(0, 60))}</div></td><td class="small">${esc(x.status || "—")}</td>
+      <td class="n">${fmtN(x.perSku)}</td><td class="n">${fmtN(x.sold7)}</td><td class="n">${fmtN(x.sold14)}</td><td class="n">${fmtN(x.sold30)}</td><td class="n"><b>${fmtN(x.units30)}</b></td>
+      <td class="n">${totalU30 ? Math.round(x.units30 / totalU30 * 100) + "%" : "—"}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">No SKUs mapped to this product — it has no sales to forecast from.</td></tr>`}
+    </tbody><tfoot><tr><td colspan="3">Total (product units)</td><td class="n">${fmtN(T.sold7)}</td><td class="n">${fmtN(T.sold14)}</td><td class="n">${fmtN(T.sold30)}</td><td class="n">${fmtN(T.sold30)}</td><td></td></tr></tfoot></table></div>
+    <div class="small faint" style="margin-top:4px">SKU sales × units per SKU = product units (a 2-pack SKU counts 2 units per sale). Days are yesterday and back.</div>`;
+  const v = f.vendor;
+  const hasSeason = ss.factor !== null;
+  const diff = hasSeason ? ss.factor - 1 : 0;
+  box.innerHTML = `<div class="row between"><h2 style="margin:0">How the forecast is worked out</h2><a class="small" href="#/purch-forecast">Forecasting page →</a></div>
+    <p class="small muted" style="margin:4px 0 12px">The same numbers the Forecasting page uses for <b>${esc(p.name)}</b>, step by step.</p>
+    ${step(1, "Sales from the mapped SKUs", skuTable)}
+    ${step(2, `Sales speed: <span class="good">${fmtN(R.perDay, 2)} units a day</span>`, `
+      Last 7 days <b>${fmtN(T.sold7)}</b> (${fmtN(R.r7, 1)}/day) · last 14 days <b>${fmtN(T.sold14)}</b> (${fmtN(R.r14, 1)}/day) · last 30 days <b>${fmtN(T.sold30)}</b> (${fmtN(R.r30, 1)}/day).<br>
+      Recent weeks weigh more: (7 days × 4 + 14 days × 2 + 30 days) ÷ 3 = (${fmtN(T.sold7)}×4 + ${fmtN(T.sold14)}×2 + ${fmtN(T.sold30)}) ÷ 3 = <b>${fmtN(R.weighted30)}</b> a month.<br>
+      The forecast takes the <b>higher</b> of that and the plain 30-day total (${fmtN(T.sold30)}), so a slow last week never lowers it below the month:
+      <b>${fmtN(Math.max(T.sold30, R.weighted30))}</b> ÷ 30 = <b>${fmtN(R.perDay, 2)}/day</b> <span class="faint">(${R.used === "30" ? "30-day total used" : "weighted figure used — sales are speeding up"})</span>.`)}
+    ${step(3, `Days to cover: <b>${f.cover}</b>`, v ? `Vendor <b>${esc(v.name || "")}</b>: lead time ${fmtN(v.leadDays)} days + purchase every ${fmtN(v.purchaseDays)} days. (Primary vendor item, else the cheapest active one.)` : `No vendor item on this product, so the default of 30 days is used. Add a vendor item with lead + purchase days to change it.`)}
+    ${step(4, `Needed for those days: <b>${fmtN(f.need)}</b> units`, `${fmtN(R.perDay, 2)}/day × ${f.cover} days.`)}
+    ${step(5, `Already have or coming: <b>${fmtN(S.total)}</b> units`, `Warehouse ${fmtN(S.onHand)} + inbound to warehouse (open POs) ${fmtN(S.inbound)} + in transit to FBA ${fmtN(S.transit)} + in FBA ${fmtN(S.fba)}.`)}
+    ${step(6, `Suggested order: <b class="${f.suggested > 0 ? "warn" : "good"}">${f.suggested > 0 ? fmtN(f.suggested) + " units" : "nothing — enough stock"}</b>`,
+      `${fmtN(f.need)} − ${fmtN(S.total)} = ${fmtN(f.raw)}${f.rounded ? `, rounded up to full cases of ${fmtN(v?.caseQty)} = <b>${fmtN(f.suggested)}</b>` : ""}.${f.suggested > 0 && R.perDay ? ` Current stock lasts about <b>${fmtN(S.total / R.perDay, 0)} days</b>.` : ""}`)}
+    <h3 style="margin:18px 0 6px">Seasonal check</h3>
+    ${ss.years.length ? `<div class="small">How the same weeks went in earlier years: the 30 days before this date, then the next ${f.cover} days (the order's cover).</div>
+      <div class="tbl-wrap" style="margin-top:6px"><table class="t"><thead><tr><th>Year</th><th>30 days before</th><th class="n">Per day</th><th>Next ${f.cover} days</th><th class="n">Per day</th><th class="n">Change</th></tr></thead><tbody>
+      ${ss.years.map((x) => `<tr><td>${x.yearsAgo === 1 ? "Last year" : "2 years ago"}</td><td class="small">${x.beforeFrom} → ${x.beforeTo}: <b>${fmtN(x.before)}</b></td><td class="n">${fmtN(x.beforePerDay, 1)}</td>
+        <td class="small">${x.aheadFrom} → ${x.aheadTo}: <b>${fmtN(x.ahead)}</b></td><td class="n">${fmtN(x.aheadPerDay, 1)}</td>
+        <td class="n">${x.factor === null ? `<span class="faint">too few sales</span>` : `<b class="${x.factor > 1.1 ? "warn" : x.factor < 0.9 ? "good" : ""}">${x.factor > 1 ? "+" : ""}${Math.round((x.factor - 1) * 100)}%</b>`}</td></tr>`).join("")}</tbody></table></div>
+      ${hasSeason ? `<div class="banner ${Math.abs(diff) >= 0.15 ? "warn" : ""}" style="margin-top:10px"><div class="txt">${Math.abs(diff) < 0.1
+          ? `No real seasonal swing for the coming ${f.cover} days (${diff >= 0 ? "+" : ""}${Math.round(diff * 100)}%). The forecast is fine as it is.`
+          : `In earlier years sales <b>${diff > 0 ? "rose" : "fell"} ${Math.abs(Math.round(diff * 100))}%</b> over the coming ${f.cover} days. With that applied: ${fmtN(R.perDay, 2)} × ${fmtN(ss.factor, 2)} = <b>${fmtN(ss.perDay, 2)}/day</b>, suggested order <b>${ss.suggested > 0 ? fmtN(ss.suggested) + " units" : "nothing"}</b> instead of ${f.suggested > 0 ? fmtN(f.suggested) : "nothing"}. The Forecasting page doesn't apply this yet.`}</div></div>` : `<p class="small muted">Too few sales in the same weeks of earlier years to judge a seasonal pattern.</p>`}`
+      : `<p class="small muted">No sales history from a year ago yet${f.historyFrom ? ` (history starts ${f.historyFrom})` : ""}, so there's nothing to compare.</p>`}
+    ${f.monthly.length ? `<h3 style="margin:18px 0 6px">Units sold per month</h3><div style="height:220px"><canvas id="fc-ch"></canvas></div>` : ""}`;
+  if (f.monthly.length && $("#fc-ch", box)) {
+    // one line per calendar year, Jan..Dec, so seasons line up
+    const yrs = [...new Set(f.monthly.map((x) => x.m.slice(0, 4)))];
+    const M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const col = COLORS();
+    chart($("#fc-ch", box), { type: "bar", data: { labels: M, datasets: yrs.map((yr, i) => ({ label: yr, backgroundColor: col[(yrs.length - 1 - i) % col.length],
+      data: M.map((_, k) => f.monthly.find((x) => x.m === `${yr}-${String(k + 1).padStart(2, "0")}`)?.u ?? null) })) },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: "bottom" } }, scales: { y: { beginAtZero: true } } } });
+  }
+}
+
 async function invProductPage(el, id) {
   const d = await GET(`/inv/products/${id}`);
   const p = d.product;
@@ -2936,7 +2985,9 @@ async function invProductPage(el, id) {
     ${d.shipments?.length ? `<div class="card flush"><div class="card-h"><h2>FBA shipments (${d.shipments.length})</h2><span class="small muted">every shipment with this product, newest first — scroll for more</span></div><div id="fsh"></div></div>` : ""}
     ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders (${d.openPos.length})</h2></div><div id="op"></div></div>` : ""}
     ${d.pastPos?.length ? `<div class="card flush"><div class="card-h"><h2>Past purchase orders (${d.pastPos.length})</h2><span class="small muted">newest first</span></div><div id="pp"></div></div>` : ""}
-    <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>`;
+    <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>
+    <div class="card" id="fcx"><h2>How the forecast is worked out</h2><div class="loading"><span class="spinner"></span> Working it out…</div></div>`;
+  GET(`/inv/products/${id}/forecast`).then((f) => { if ($("#fcx")) drawForecastDetail($("#fcx"), p, f); }).catch((e) => { if ($("#fcx")) $("#fcx").innerHTML = `<h2>How the forecast is worked out</h2><p class="bad small">${esc(e.message)}</p>`; });
   if (p.transitBy?.length) {
     table($("#trt"), [
       { k: "ref", l: "Shipment", f: (r) => `<a href="${r.link}"><b>${esc(r.shipments.map((x) => x.id).join(" + ") || r.ref)}</b></a><div class="small faint">deducted ${dt(r.at)}</div>` },

@@ -640,3 +640,69 @@ export function undoDeduct(S: Store, ref: string, user: string) {
     S.run(`DELETE FROM ship_deductions WHERE ref=?`, ref);
   });
 }
+
+/**
+ * How the forecast for one product is worked out (product page): sales per mapped SKU, the velocity formula,
+ * stock counted against it, the order suggestion, monthly history and a same-time-last-year seasonal check.
+ */
+export function forecastDetail(S: Store, id: number) {
+  const st = productStats(S, id)[0];
+  if (!st) return null;
+  const d = S.salesToday(), y = addDays(d, -1);
+  const maps = S.all(`SELECT m.sku, m.qty, p.asin, p.title, p.status, p.image FROM inv_mappings m LEFT JOIN products p ON p.sku=m.sku WHERE m.product_id=?`, id);
+  const qtyOf = new Map(maps.map((m) => [m.sku, n(m.qty) || 1]));
+  const skus = maps.map((m) => m.sku);
+  const ph = skus.map(() => "?").join(",") || "''";
+  // last 7 / 14 / 30 days per SKU (yesterday back, same window the forecast uses)
+  const win = new Map(S.all(`SELECT sku, SUM(CASE WHEN day > ? THEN units ELSE 0 END) a, SUM(CASE WHEN day > ? THEN units ELSE 0 END) b, SUM(units) c
+                              FROM sales_daily WHERE day > ? AND day <= ? AND sku IN (${ph}) GROUP BY sku`, addDays(y, -7), addDays(y, -14), addDays(y, -30), y, ...skus).map((r) => [r.sku, r]));
+  const bySku = maps.map((m) => {
+    const w = win.get(m.sku) || { a: 0, b: 0, c: 0 }, q = qtyOf.get(m.sku)!;
+    return { sku: m.sku, asin: m.asin, title: m.title, status: m.status, image: m.image, perSku: q,
+      sold7: w.a || 0, sold14: w.b || 0, sold30: w.c || 0, units7: (w.a || 0) * q, units14: (w.b || 0) * q, units30: (w.c || 0) * q };
+  }).sort((a, b) => b.units30 - a.units30);
+  const a = bySku.reduce((t, x) => t + x.units7, 0), b = bySku.reduce((t, x) => t + x.units14, 0), c = bySku.reduce((t, x) => t + x.units30, 0);
+  const weighted = (a * 4 + b * 2 + c) / 3;            // 7 days ×4 and 14 days ×2 ≈ 28 days each, averaged with the 30 days
+  const daily = Math.max(c, weighted) / 30;
+  const cover = st.coverDays;
+  const have = st.onHand + st.inbound + st.transit + st.fba;
+  const need = daily * cover;
+  const raw = Math.ceil(need - have);
+
+  // monthly units (product units) for up to 25 months, for the history chart
+  const monthly = new Map<string, number>();
+  for (const r of S.all(`SELECT substr(day,1,7) m, sku, SUM(units) u FROM sales_daily WHERE day > ? AND sku IN (${ph}) GROUP BY m, sku`, addDays(d, -760), ...skus))
+    monthly.set(r.m, (monthly.get(r.m) || 0) + r.u * (qtyOf.get(r.sku) || 1));
+  const first = S.one(`SELECT MIN(day) d FROM sales_daily WHERE sku IN (${ph})`, ...skus)?.d || null;
+
+  // seasonal check: in the same weeks of earlier years (364 days back keeps weekdays lined up), how did the
+  // coming `cover` days sell compared with the 30 days before them? factor > 1 = sales usually rise from here.
+  const sumRange = (from: string, to: string) => S.all(`SELECT sku, SUM(units) u FROM sales_daily WHERE day > ? AND day <= ? AND sku IN (${ph}) GROUP BY sku`, from, to, ...skus)
+    .reduce((t, r) => t + r.u * (qtyOf.get(r.sku) || 1), 0);
+  const years: any[] = [];
+  for (const k of [1, 2]) {
+    const yy = addDays(y, -364 * k);
+    if (!first || first > addDays(yy, -30)) continue;     // no history that far back
+    const before = sumRange(addDays(yy, -30), yy), ahead = sumRange(yy, addDays(yy, cover));
+    const usable = before >= 30;                          // too few sales to compare
+    years.push({ yearsAgo: k, beforeFrom: addDays(yy, -29), beforeTo: yy, aheadFrom: addDays(yy, 1), aheadTo: addDays(yy, cover),
+      before, ahead, beforePerDay: round2(before / 30), aheadPerDay: round2(ahead / cover), factor: usable ? round2((ahead / cover) / (before / 30)) : null });
+  }
+  const fs = years.map((x) => x.factor).filter((x) => x !== null) as number[];
+  const factor = fs.length ? round2(Math.min(3, Math.max(0.33, fs.reduce((t, x) => t + x, 0) / fs.length))) : null;
+  let seasonalSuggested: number | null = null;
+  if (factor !== null) {
+    seasonalSuggested = Math.ceil(daily * factor * cover - have);
+    const v = st.vendor;
+    if (seasonalSuggested > 0 && v && n(v.caseQty) > 1 && st.suggested > 0 && st.suggested % n(v.caseQty) === 0) seasonalSuggested = Math.ceil(seasonalSuggested / n(v.caseQty)) * n(v.caseQty);
+  }
+  return {
+    bySku, totals: { sold7: a, sold14: b, sold30: c },
+    rates: { r7: round2(a / 7), r14: round2(b / 14), r30: round2(c / 30), weighted30: round2(weighted), weightedPerDay: round2(weighted / 30), perDay: round2(daily), used: c >= weighted ? "30" : "weighted" },
+    cover, coverFrom: st.vendor ? "vendor" : "default", vendor: st.vendor,
+    stock: { onHand: st.onHand, inbound: st.inbound, transit: st.transit, fba: st.fba, total: have },
+    need: Math.round(need), raw, suggested: st.suggested, rounded: st.suggested !== raw && st.suggested > 0,
+    monthly: [...monthly].sort((x, z) => x[0].localeCompare(z[0])).map(([m, u]) => ({ m, u: Math.round(u) })), historyFrom: first,
+    seasonal: { years, factor, perDay: factor !== null ? round2(daily * factor) : null, suggested: seasonalSuggested },
+  };
+}
