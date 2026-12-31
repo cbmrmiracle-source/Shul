@@ -4,7 +4,7 @@ import { Amazon, RateLimited } from "./amazon";
 import { MIGRATIONS, SCHEMA } from "./schema";
 import { emailLayout, emailProvider, emailTable, sendMail } from "./email";
 import { BACKFILL_DAYS, pendingReport, pollReports, requestOrders, requestReport, syncCatalog, syncInventory } from "./sync";
-import { DEFAULT_RULES, REASON_MANUAL, REASON_REPRICE, REASON_SELLERS, enqueueOffers, processOfferBatch, processPriceQueue, type Rule } from "./offers";
+import { DEFAULT_RULES, REASON_BUYBOX, REASON_MANUAL, REASON_REPRICE, REASON_SELLERS, enqueueOffers, processOfferBatch, processPriceQueue, type Rule } from "./offers";
 import { DEFAULT_FEE_EMAIL, backfillLil, buildFeeEmail, diffFees, feeChanges, maybeSendFeeEmail } from "./fees";
 import { DEFAULT_INV_SETTINGS, compareRanges, inventoryRows, priceAnalysis, productMeta, resolveSkus, salesGrid, salesReport } from "./analysis";
 import { currentImages, processImageJobs, queueImageJob, storeUpload } from "./images";
@@ -257,6 +257,13 @@ export class Store extends DurableObject {
       return `${asins.length} ASINs queued`;
     }, 0.97);
 
+    // Buy Box status for every active listing the repricer / seller monitor don't already watch (SKUs page)
+    await this.task("buybox", 6 * HOUR, async () => {
+      const asins = this.all(`SELECT DISTINCT asin FROM products WHERE asin IS NOT NULL AND asin <> '' AND LOWER(status) LIKE 'active%'
+                              AND asin NOT IN (SELECT asin FROM tracked_asins)`).map((r) => r.asin);
+      enqueueOffers(this, asins, REASON_BUYBOX);
+      return `${asins.length} ASINs queued`;
+    }, 0.97);
     await this.task("fifo_costs", 24 * HOUR, async () => `${applyFifoAvgCost(this)} product costs updated`, 0.8);
     await this.task("ads", 6 * HOUR, () => adsTick(this), 0.8);
     await this.task("fba_shipments", 2 * HOUR, async () => (await syncShipments(this)) ? "synced" : false, 0.9);

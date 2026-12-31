@@ -4,7 +4,7 @@ import type { Store } from "./store";
 import { round2 } from "./util";
 import { RateLimited } from "./amazon";
 
-export const REASON_REPRICE = 1, REASON_SELLERS = 2, REASON_MANUAL = 4;
+export const REASON_REPRICE = 1, REASON_SELLERS = 2, REASON_MANUAL = 4, REASON_BUYBOX = 8; // BUYBOX: background check, lowest priority
 const AMAZON_RETAIL = "ATVPDKIKX0DER";
 
 export function enqueueOffers(S: Store, asins: string[], reason: number) {
@@ -44,7 +44,9 @@ function parseOffers(payload: any, myId: string) {
 export async function processOfferBatch(S: Store): Promise<number> {
   const last = S.setting("offers_last_batch", 0);
   if (Date.now() - last < 10_500) return 0;
-  const rows = [...S.offerQueue.entries()].sort((a, b) => a[1].queuedAt - b[1].queuedAt).slice(0, 20)
+  // repricer / seller monitor / manual first; background Buy Box checks only fill the spare slots
+  const low = (v: { reasons: number }) => (v.reasons & ~REASON_BUYBOX ? 0 : 1);
+  const rows = [...S.offerQueue.entries()].sort((a, b) => low(a[1]) - low(b[1]) || a[1].queuedAt - b[1].queuedAt).slice(0, 20)
     .map(([asin, v]) => ({ asin, reasons: v.reasons }));
   if (!rows.length) return 0;
   S.setSetting("offers_last_batch", Date.now());
