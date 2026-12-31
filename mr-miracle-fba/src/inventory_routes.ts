@@ -89,8 +89,10 @@ export async function invRoutes(S: Store, request: Request, path: string, method
     }
     const costs = skuCosts(S);
     return S.all(`SELECT s.sku, s.asin, s.fnsku, s.title, s.image, s.status, s.fulfillment, s.price, s.cogs, COALESCE(s.is_mrm, s.mrm_auto, 0) mrm,
-        i.fulfillable, ${IN_FBA} fba, i.inbound_shipped + i.inbound_receiving inbound FROM products s LEFT JOIN inventory i ON i.sku=s.sku ORDER BY s.sku`)
-      .map((s) => ({ ...s, mapped: maps.get(s.sku) || [], mappedCost: costs.get(s.sku) ?? null }));
+        i.fulfillable, ${IN_FBA} fba, i.inbound_shipped + i.inbound_receiving inbound,
+        o.we_have_bb, o.bb_price, o.bb_seller, o.ts bb_at, o.error bb_error
+        FROM products s LEFT JOIN inventory i ON i.sku=s.sku LEFT JOIN offers_latest o ON o.asin=s.asin ORDER BY s.sku`)
+      .map((s) => ({ ...s, buyBox: !s.bb_at || s.bb_error ? null : s.we_have_bb ? "yes" : s.bb_price ? "no" : "none", mapped: maps.get(s.sku) || [], mappedCost: costs.get(s.sku) ?? null }));
   }
   if (path === "/api/inv/mappings" && method === "GET") {
     return S.all(`SELECT m.sku, m.qty, p.name product, p.id product_id FROM inv_mappings m JOIN inv_products p ON p.id=m.product_id ORDER BY m.sku, p.name`);

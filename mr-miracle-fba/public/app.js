@@ -3128,12 +3128,13 @@ PAGES["inv-skus"] = async (el) => {
     if (f === "unmapped") list = list.filter((s) => !s.mapped.length);
     if (f === "kits") list = list.filter((s) => s.mapped.length > 1);
     if (f === "fba") list = list.filter((s) => s.fba > 0);
+    if (f === "nobb") list = list.filter((s) => s.buyBox === "no");
     if (term) list = list.filter((s) => (s.sku + " " + (s.asin || "") + " " + (s.fnsku || "") + " " + (s.title || "") + " " + s.mapped.map((x) => x.name).join(" ")).toLowerCase().includes(term));
     const cnt = (fn) => rows.filter(fn).length;
     el.innerHTML = header("SKUs", "Your Amazon listings and the products each one is made of", `<button class="primary" id="skulbl">Print SKU Labels</button>${canEdit() ? `<button id="upm">Upload mappings</button>` : ""}<button id="dlm">Download mappings</button><button id="dls">Download SKUs</button>`) + `
       <div class="grid g4" style="margin-bottom:16px">${kpi("SKUs", fmtN(rows.length), `${fmtN(cnt((s) => /active/i.test(s.status || "")))} active`)}${kpi("Mapped", fmtN(cnt((s) => s.mapped.length)), `${fmtN(cnt((s) => s.mapped.length > 1))} kits`)}
         ${kpi("Not mapped", fmtN(cnt((s) => !s.mapped.length)), `${fmtN(cnt((s) => !s.mapped.length && s.fba > 0))} of them have FBA stock`)}${kpi("FBA units", fmtN(rows.reduce((a, s) => a + (s.fba || 0), 0)), "")}</div>
-      <div class="card"><div class="row between"><div class="seg" id="seg">${[["active", "Active"], ["all", "All"], ["unmapped", "Not mapped"], ["kits", "Kits"], ["fba", "Has FBA stock"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div class="card"><div class="row between"><div class="seg" id="seg">${[["active", "Active"], ["all", "All"], ["unmapped", "Not mapped"], ["kits", "Kits"], ["fba", "Has FBA stock"], ["nobb", "Lost Buy Box"]].map(([k, l]) => `<button data-f="${k}" class="${k === f ? "on" : ""}">${l}</button>`).join("")}</div>
         <input id="q" placeholder="Search SKU, ASIN, FNSKU, title, product" style="width:280px" value="${esc(term)}"></div></div>
       <div class="card flush" id="t"></div>`;
     table($("#t"), [
@@ -3143,12 +3144,17 @@ PAGES["inv-skus"] = async (el) => {
       { k: "mapped", l: "Made of (products)", f: (s) => s.mapped.length ? s.mapped.map((x) => `<span class="badge"><b>${fmtN(x.qty)}</b> × ${esc(x.name)}</span>`).join(" ") + (s.mapped.length > 1 ? ' <span class="badge brand">kit</span>' : "") : `<span class="badge warn">not mapped</span>`, sort: (s) => s.mapped.length },
       { k: "mappedCost", l: "SKU cost", n: 1, f: (s) => fmtC(s.cogs ?? s.mappedCost), sort: (s) => s.cogs ?? s.mappedCost },
       { k: "price", l: "Price", n: 1, f: (s) => fmtC(s.price) },
+      { k: "buyBox", l: "Buy Box", f: (s) => { const t = s.bb_at ? ` title="${esc(`${s.bb_seller ? "Buy Box seller " + s.bb_seller + " · " : ""}checked ${new Date(s.bb_at).toLocaleString()}`)}"` : "";
+          return s.buyBox === "yes" ? `<span class="badge good"${t}>Yes</span>` : s.buyBox === "no" ? `<span class="badge bad"${t}>No</span>` : s.buyBox === "none" ? `<span class="badge"${t}>No Buy Box</span>` : `<span class="faint small">not checked</span>`; },
+        sort: (s) => ({ yes: 3, no: 1, none: 2 }[s.buyBox] || 0) },
+      { k: "bb_price", l: "BB price", n: 1, f: (s) => s.bb_at && !s.bb_error ? fmtC(s.bb_price) : "—" },
       { k: "e", l: "", noSort: 1, f: (s) => canEdit() ? `<button class="sm" data-map="${esc(s.sku)}">Map</button>` : "" },
     ], list, { sort: "fba", after: (t) => $$("[data-map]", t).forEach((b) => b.onclick = () => mapSku(rows.find((s) => s.sku === b.dataset.map))) });
     $$("#seg button").forEach((b) => b.onclick = () => { f = b.dataset.f; draw(); });
     $("#q").oninput = debounce(() => { term = $("#q").value.toLowerCase(); draw(); const q = $("#q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
-    $("#dls").onclick = () => downloadCsv(`skus-${todayLA()}.csv`, ["Sku", "Asin", "FnSku", "Title", "Status", "FulfillmentType", "FbaStock", "Price", "SkuCost", "ProductsMapped"],
-      rows.map((s) => [s.sku, s.asin || "", s.fnsku || "", s.title || "", s.status || "", s.fulfillment || "", s.fba ?? "", s.price ?? "", s.cogs ?? s.mappedCost ?? "", s.mapped.map((x) => `${x.qty} x ${x.name}`).join(" + ")]));
+    $("#dls").onclick = () => downloadCsv(`skus-${todayLA()}.csv`, ["Sku", "Asin", "FnSku", "Title", "Status", "FulfillmentType", "FbaStock", "Price", "SkuCost", "ProductsMapped", "BuyBox", "BuyBoxPrice", "BuyBoxSeller", "BuyBoxCheckedAt"],
+      rows.map((s) => [s.sku, s.asin || "", s.fnsku || "", s.title || "", s.status || "", s.fulfillment || "", s.fba ?? "", s.price ?? "", s.cogs ?? s.mappedCost ?? "", s.mapped.map((x) => `${x.qty} x ${x.name}`).join(" + "),
+        s.buyBox === "yes" ? "Yes" : s.buyBox === "no" ? "No" : s.buyBox === "none" ? "No Buy Box" : "Not checked", s.bb_at && !s.bb_error ? s.bb_price ?? "" : "", s.bb_at ? s.bb_seller || "" : "", s.bb_at ? new Date(s.bb_at).toISOString() : ""]));
     $("#dlm").onclick = async () => { const m = await GET("/inv/mappings"); downloadCsv(`mappings-${todayLA()}.csv`, ["Sku", "Qty", "Product", "Account"], m.map((x) => [x.sku, x.qty, x.product, "Mr Miracle"])); };
     $("#skulbl").onclick = printSkuLabels;
     if ($("#upm")) $("#upm").onclick = () => uploadCsv("mappings", "Mappings", async () => { rows = await GET("/inv/skus"); draw(); });
