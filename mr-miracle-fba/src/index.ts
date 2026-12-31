@@ -44,7 +44,8 @@ export default {
     // static dashboard (single-page app: unknown paths get index.html)
     const file = STATIC[url.pathname] || STATIC["/index.html"];
     const headers: Record<string, string> = { "content-type": file.type, ...SECURITY_HEADERS,
-      "cache-control": url.pathname.endsWith(".html") || !STATIC[url.pathname] || url.pathname === "/" ? "no-cache" : "public, max-age=300" };
+      "cache-control": url.pathname.endsWith(".html") || url.pathname === "/sw.js" || !STATIC[url.pathname] || url.pathname === "/" ? "no-cache" : "public, max-age=300" };
+    if (file.b64) return new Response(Uint8Array.from(atob(file.body), (c) => c.charCodeAt(0)), { headers });
     return new Response(file.body, { headers });
   },
 

@@ -6,6 +6,9 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// "Install app" (Android / Samsung / Zebra): Chrome offers it once the page qualifies
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); window.__mmInstall = e; const b = document.getElementById("install-btn"); if (b) b.style.display = ""; });
+window.addEventListener("appinstalled", () => { window.__mmInstall = null; const b = document.getElementById("install-btn"); if (b) b.style.display = "none"; });
 const fmtN = (n, d = 0) => n === null || n === undefined || !isFinite(n) ? "—" : Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const fmt$ = (n, d = 2) => n === null || n === undefined || !isFinite(n) ? "—" : (n < 0 ? "-$" : "$") + fmtN(Math.abs(n), d);
 const fmt$0 = (n) => fmt$(n, 0);
@@ -330,12 +333,17 @@ function shell() {
         <button class="side-tog" id="side-tog" title="${miniSide() ? "Open the menu" : "Collapse the menu"}">${miniSide() ? "»" : "«"}</button></div>
       <nav class="nav" id="nav"></nav>
       <div class="who"><div><b>${esc(state.me.name || state.me.email)}</b></div><div style="opacity:.7">${esc(state.me.email)} · ${state.me.role}</div>
-        <div class="row" style="margin-top:8px"><button class="sm" id="pw-btn">Password</button><button class="sm" id="theme-btn">Theme</button><button class="sm" id="logout-btn">Sign out</button></div></div>
+        <div class="row" style="margin-top:8px"><button class="sm" id="pw-btn">Password</button><button class="sm" id="theme-btn">Theme</button><button class="sm" id="logout-btn">Sign out</button><button class="sm primary" id="install-btn" style="${window.__mmInstall ? "" : "display:none"}">Install app</button></div></div>
     </aside>
     <main class="main" id="main"></main></div>`;
   $("#side-tog").onclick = () => setMini(!$("#app").classList.contains("mini"));
   drawNav();
   $("#logout-btn").onclick = async () => { await api("POST", "/logout"); state.me = null; renderLogin(); };
+  $("#install-btn").onclick = async () => {
+    const p = window.__mmInstall; if (!p) return;
+    p.prompt(); try { await p.userChoice; } catch { /* ignore */ }
+    window.__mmInstall = null; $("#install-btn").style.display = "none";
+  };
   $("#theme-btn").onclick = () => {
     const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     const next = cur === "dark" ? "light" : "dark";
