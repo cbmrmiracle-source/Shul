@@ -37,6 +37,10 @@ export default {
       if (!obj.value) return new Response("Not found", { status: 404 });
       return new Response(obj.value, { headers: { "content-type": (obj.metadata as any)?.type || "image/jpeg", "cache-control": "public, max-age=86400" } });
     }
+    if (url.pathname === "/client-error" && request.method === "POST") {
+      console.log("client-error", (await request.text()).slice(0, 1500), "| ip", request.headers.get("cf-connecting-ip") || "");
+      return new Response(null, { status: 204 });
+    }
     // static dashboard (single-page app: unknown paths get index.html)
     const file = STATIC[url.pathname] || STATIC["/index.html"];
     const headers: Record<string, string> = { "content-type": file.type, ...SECURITY_HEADERS,
