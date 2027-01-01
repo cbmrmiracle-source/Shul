@@ -2928,6 +2928,29 @@ function editProduct(p, done) {
   };
 }
 
+// FIFO cost card (product page): warehouse layers per product, then each SKU's own FBA layers from its shipments.
+function drawCostCard(box, c) {
+  const L = c.ledger || {};
+  const lt = (rows, cols) => rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr>${cols.map((x) => `<th class="${x[2] ? "n" : ""}">${x[0]}</th>`).join("")}</tr></thead><tbody>
+    ${rows.map((r) => `<tr>${cols.map((x) => `<td class="${x[2] ? "n" : ""}">${x[1](r)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : `<p class="small muted" style="margin:4px 0">None.</p>`;
+  const ref = (r) => /^FBA/.test(r.ref) ? `<a href="#/shipping?fba=${esc(r.ref)}">${esc(r.ref)}</a>` : /^PO \d+/.test(r.ref) ? `<a href="#/purch-pos?id=${r.ref.slice(3)}">${esc(r.ref)}</a>` : esc(r.ref);
+  box.innerHTML = `<div class="row between"><h2 style="margin:0">Cost of goods (FIFO)</h2><a class="small" href="#/fifo">FIFO costs page →</a></div>
+    <p class="small muted" style="margin:4px 0 10px">${c.ledgerStart
+      ? `Two stages: purchase orders → <b>warehouse</b> (oldest out first), then each shipment carries its cost to <b>that SKU at Amazon</b>. A SKU's cost changes only when its own older FBA units have sold. From ${dayFmt(c.ledgerStart)} (Amazon's inventory ledger)${L.backfilling ? ` — still loading Amazon's ledger (up to ${dayFmt(L.to)})` : ""}.`
+      : `Amazon's inventory ledger is still loading${L.next ? ` (next: ${dayFmt(L.next)})` : ""} — until then this uses one pool per product.`}</p>
+    <h3 style="margin:10px 0 4px">At Amazon, per SKU</h3>
+    ${c.skus.length ? c.skus.map((k) => `<div style="border-top:1px solid var(--line-2);padding:8px 0">
+      <div class="row between"><div><b class="mono">${esc(k.sku)}</b> <span class="small faint">${esc(k.asin || "")} · ${fmtN(k.per)} per unit${k.fulfillment === "FBM" ? " · merchant-fulfilled (warehouse cost)" : ""}</span></div>
+        <div>Cost now <b>${fmtC(k.costToday)}</b>${k.lost90.units ? ` <span class="badge warn" title="last 90 days">${fmtN(k.lost90.units)} lost/damaged · ${fmt$(k.lost90.value)}</span>` : ""}</div></div>
+      ${lt(k.layers, [["Layer (oldest first)", ref], ["Arrived", (r) => dayFmt(r.day)], ["Units left", (r) => fmtN(r.qty), 1], ["Cost each", (r) => fmtC(r.cost), 1]])}
+      ${k.soldOut.length ? `<details class="small"><summary class="faint" style="cursor:pointer">Recently sold out (${k.soldOut.length})</summary>${lt(k.soldOut, [["Layer", ref], ["Arrived", (r) => dayFmt(r.day)], ["Units", (r) => fmtN(r.qty), 1], ["Cost each", (r) => fmtC(r.cost), 1], ["Sold out", (r) => dayFmt(r.out)]])}</details>` : ""}
+    </div>`).join("") : `<p class="small muted">No SKUs mapped to this product.</p>`}
+    <h3 style="margin:14px 0 4px">In the warehouse <span class="small faint">next unit out: ${fmtC(c.costToday)}</span></h3>
+    ${lt(c.warehouse, [["Layer (oldest first)", ref], ["Date", (r) => dayFmt(r.day)], ["Units left", (r) => fmtN(r.qty), 1], ["Cost each", (r) => fmtC(r.cost), 1]])}
+    ${c.trimmed ? `<p class="small muted">${fmtN(c.trimmed)} older units were taken out of the warehouse queue so it matches the stock you really have (lost, written off or used by SKUs that aren't mapped).</p>` : ""}
+    ${c.uncovered ? `<p class="small warn">${fmtN(c.uncovered)} units left with no purchase to cover them — priced at the nearest purchase. Check this product's POs.</p>` : ""}`;
+}
+
 // Forecast breakdown at the bottom of a product page: same numbers as Purchasing → Forecasting, step by step.
 function drawForecastDetail(box, p, f) {
   const R = f.rates, T = f.totals, S = f.stock, ss = f.seasonal;
@@ -2994,7 +3017,9 @@ async function invProductPage(el, id) {
     ${d.openPos.length ? `<div class="card flush"><div class="card-h"><h2>Open purchase orders (${d.openPos.length})</h2></div><div id="op"></div></div>` : ""}
     ${d.pastPos?.length ? `<div class="card flush"><div class="card-h"><h2>Past purchase orders (${d.pastPos.length})</h2><span class="small muted">newest first</span></div><div id="pp"></div></div>` : ""}
     <div class="card flush"><div class="card-h"><h2>Stock movements</h2></div><div id="mv"></div></div>
+    <div class="card" id="cogx"><h2>Cost of goods (FIFO)</h2><div class="loading"><span class="spinner"></span> Working it out…</div></div>
     <div class="card" id="fcx"><h2>How the forecast is worked out</h2><div class="loading"><span class="spinner"></span> Working it out…</div></div>`;
+  GET(`/fifo/product/${id}`).then((c) => { if ($("#cogx")) drawCostCard($("#cogx"), c); }).catch((e) => { if ($("#cogx")) $("#cogx").innerHTML = `<h2>Cost of goods (FIFO)</h2><p class="bad small">${esc(e.message)}</p>`; });
   GET(`/inv/products/${id}/forecast`).then((f) => { if ($("#fcx")) drawForecastDetail($("#fcx"), p, f); }).catch((e) => { if ($("#fcx")) $("#fcx").innerHTML = `<h2>How the forecast is worked out</h2><p class="bad small">${esc(e.message)}</p>`; });
   if (p.transitBy?.length) {
     table($("#trt"), [
@@ -4327,6 +4352,7 @@ PAGES.pnl = async (el) => {
       ${PNL_FEE_GROUPS.map((g) => grp(g, (d.groups.find((x) => x[0] === g) || [g, g])[1])).join("")}
       ${row("Amazon fees & charges", T.amazonFees, { cls: "tot", pk: "amazonFees" })}
       ${row(`Cost of goods sold (FIFO) <span class="tiny faint">${fmtN(T.units)} units</span>`, T.cogs, { indent: 1, pk: "cogs" })}
+      ${T.inv_loss ? row(`Inventory lost / damaged at Amazon <span class="tiny faint">at cost · compare with reimbursements</span>`, T.inv_loss, { indent: 1, pk: "inv_loss" }) : ""}
       ${row("Gross profit", T.grossProfit, { cls: "tot big", strong: true, pk: "grossProfit" })}
       ${grp("ads", "Advertising")}${!d.categories.some((c) => c.g === "ads") && T.ads ? row("Advertising (Amazon Ads upload)", T.ads, { indent: 1, pk: "ads" }) : ""}
       ${row(`Indirect expenses <span class="tiny faint">${d.expenseCats.length} categor${d.expenseCats.length === 1 ? "y" : "ies"}</span>`, T.expenses, { tog: "exp", indent: 1, pk: "expenses" })}${expRows}
@@ -4334,7 +4360,7 @@ PAGES.pnl = async (el) => {
       </tbody></table>
       <div class="small muted" style="padding:10px 14px">Excluded: sales tax Amazon collects and remits (${fmt$(d.categories.filter((c) => c.g === "tax").reduce((a, c) => a + c.amount, 0))} net) and payouts to your bank. Money is counted on the day Amazon posts it. Click a line to see every fee type inside it.</div></div>`;
   };
-  const LINES = [["netSales", "Net sales"], ["sales", "Sales"], ["promos", "Promotions"], ["refunds", "Refunds"], ["amazonFees", "Amazon fees"], ["cogs", "COGS (FIFO)"], ["grossProfit", "Gross profit"], ["ads", "Advertising"], ["expenses", "Expenses"], ["netProfit", "Net profit"], ["units", "Units"], ["margin", "Net margin"]];
+  const LINES = [["netSales", "Net sales"], ["sales", "Sales"], ["promos", "Promotions"], ["refunds", "Refunds"], ["amazonFees", "Amazon fees"], ["cogs", "COGS (FIFO)"], ["inv_loss", "Inventory lost (cost)"], ["grossProfit", "Gross profit"], ["ads", "Advertising"], ["expenses", "Expenses"], ["netProfit", "Net profit"], ["units", "Units"], ["margin", "Net margin"]];
   const periodTable = () => `<table class="t pnl-t"><thead><tr><th>Line</th>${d.periods.map((p) => `<th class="n">${group === "day" || group === "week" ? dayShort(p.period) : p.period}</th>`).join("")}<th class="n">Total</th></tr></thead><tbody>
     ${LINES.map(([k, l]) => `<tr class="${/Profit|netSales/.test(k) ? "tot" : ""}"><td><b>${l}</b></td>${d.periods.map((p) => `<td class="n">${k === "units" ? fmtN(p[k]) : k === "margin" ? pct(p[k]) : money(p[k])}</td>`).join("")}<td class="n"><b>${k === "units" ? fmtN(d.totals[k]) : k === "margin" ? pct(d.totals[k]) : money(d.totals[k])}</b></td></tr>`).join("")}</tbody></table>`;
   const feeTypes = () => `<div class="card flush"><div class="card-h"><h2>Every charge type in this period (${d.categories.length})</h2></div>
@@ -4435,7 +4461,7 @@ PAGES.fifo = async (el) => {
         <div class="kpi"><div class="l">Value at FIFO cost</div><div class="v">${fmt$0(val)}</div><div class="s">what those units cost you</div></div>
         <div class="kpi"><div class="l">Sold more than bought</div><div class="v">${fmtN(d.products.filter((p) => p.uncovered).length)}</div><div class="s">products — priced at the nearest purchase</div></div></div>
       <div class="card"><input id="q" placeholder="Search product" style="width:260px" value="${esc(term)}"></div><div class="card flush" id="t"></div>
-      <p class="small muted">Each received PO line is a cost layer: unit price + its share of the PO's shipping/other costs − discounts, dated when it arrived. Units sold (all SKUs, kits split into their parts) use up the oldest layers first. Before sales history starts, only the newest purchases covering the first ${d.openingDays} days of sales count as opening stock.</p>`;
+      <p class="small muted"><b>From the start of Amazon's inventory ledger (about 18 months back), each SKU at Amazon has its own cost layers</b>: a shipment takes the warehouse's oldest units and carries that cost to the SKU it was sent to; the SKU's cost changes only once its own older units have sold. See the "Cost of goods" card on each product page. Before the ledger: </p><p class="small muted">Each received PO line is a cost layer: unit price + its share of the PO's shipping/other costs − discounts, dated when it arrived. Units sold (all SKUs, kits split into their parts) use up the oldest layers first. Before sales history starts, only the newest purchases covering the first ${d.openingDays} days of sales count as opening stock.</p>`;
     table($("#t"), [
       { k: "name", l: "Product", f: (p) => prodCell({ sku: p.name, title: p.title, image: p.image }), cls: "prod" },
       { k: "fifoQty", l: "Units left", n: 1, f: (p) => fmtN(p.fifoQty) },

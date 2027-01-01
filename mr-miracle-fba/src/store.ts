@@ -15,6 +15,7 @@ import { applyFifoAvgCost, financeRoutes, financeTick, invalidateFifo } from "./
 import { adsRoutes, adsTick } from "./ads";
 import { maybeSendRecordEmail, recordRoutes } from "./records";
 import { scanEnabled, scanRoutes } from "./scan";
+import { syncLedger } from "./ledger";
 import { fetchItems, importShipment, linkPlans, shipmentList, syncShipments } from "./shipments";
 import { DEFAULT_TARGET, scanLocations, setPrep, ShipError, WAREHOUSE_ACTIONS, createDraft, destinationItems, defaultAddress, getPlan, knownWarehouses, normTarget, ownersFor, parseLines, recentAddresses, runTargeting, setItems, shipmentLabels, step as shipStep, unitLabels } from "./shipping";
 import { SALES_TZ, addDays, esc, hashPassword, num, parseCsv, randomToken, round2, safeEqual, today } from "./util";
@@ -257,6 +258,8 @@ export class Store extends DurableObject {
       return `${asins.length} ASINs queued`;
     }, 0.97);
 
+    // Amazon's FBA inventory ledger (FIFO: each SKU's own FBA cost layers)
+    await this.task("ledger", 10 * MIN, async () => syncLedger(this), 0.9);
     // Buy Box status for every active listing the repricer / seller monitor don't already watch (SKUs page)
     await this.task("buybox", 6 * HOUR, async () => {
       const asins = this.all(`SELECT DISTINCT asin FROM products WHERE asin IS NOT NULL AND asin <> '' AND LOWER(status) LIKE 'active%'

@@ -7,6 +7,7 @@ import type { Store } from "./store";
 import { RateLimited } from "./amazon";
 import { InvError } from "./inventory";
 import { DAY_MS, addDays, dayOf, dayStart, parseCsv, round2 } from "./util";
+import { ledgerStatus } from "./ledger";
 
 const need = (c: any, m: string) => { if (!c) throw new InvError(m); };
 const n = (v: any) => { const x = Number(String(v ?? "").replace(/[$,\s%]/g, "")); return Number.isFinite(x) ? x : 0; };
@@ -251,12 +252,20 @@ export function classify(cat: string): { g: string; label: string } {
 // ======================================================================
 // FIFO cost of goods
 // ======================================================================
+export interface Part { pid: number; per: number; cost: number }
+export interface Layer { qty: number; cost: number; day: string; ref: string; parts?: Part[]; h?: Hist }
+export interface Hist { ref: string; day: string; qty: number; cost: number; out: string | null }
 export interface Fifo {
-  at: number; start: string;
-  /** product → day → unit cost of the units sold that day (or the next unit in line on days without sales) */
+  at: number; start: string; ledgerStart: string | null;
+  /** product → day → unit cost: the one-pool FIFO before the ledger starts, then the warehouse's next unit */
   dayCost: Map<number, { days: string[]; costs: number[] }>;
+  /** SKU → day → unit cost from the ledger start: its own FBA layers (or the warehouse, for merchant-fulfilled) */
+  skuDay: Map<string, { days: string[]; costs: number[] }>;
+  /** units Amazon lost / damaged / disposed of (net of found), at their FIFO cost */
+  losses: { day: string; sku: string; units: number; value: number }[];
   remaining: Map<number, { qty: number; value: number }>;
-  uncovered: Map<number, number>;
+  wh: Map<number, Layer[]>; fba: Map<string, Layer[]>; fbaHist: Map<string, Hist[]>;
+  trimmed: Map<number, number>; uncovered: Map<number, number>;
   layers: number; skuParts: Map<string, { productId: number; qty: number }[]>;
 }
 let fifoCache: { key: string; fifo: Fifo } | null = null;
@@ -267,19 +276,26 @@ function layerDay(p: any, today: string) {
   if (p.expected_on && /^\d{4}-\d{2}-\d{2}/.test(p.expected_on) && p.expected_on <= today) return p.expected_on.slice(0, 10);
   return dayOf(p.submitted_at || p.created_at || Date.now());
 }
+const pushDay = (m: Map<any, { days: string[]; costs: number[] }>, k: any, day: string, cost: number) => {
+  let o = m.get(k); if (!o) { o = { days: [], costs: [] }; m.set(k, o); }
+  const i = o.days.length - 1;
+  if (o.days[i] === day) o.costs[i] = cost; else if (i < 0 || Math.abs(o.costs[i] - cost) > 1e-9) { o.days.push(day); o.costs.push(cost); }
+};
 
 export function fifo(S: Store): Fifo {
   const key = [S.one(`SELECT COUNT(*) c, COALESCE(MAX(id),0) m, COALESCE(SUM(received),0) r FROM po_items`), S.one(`SELECT COUNT(*) c, COALESCE(SUM(qty),0) q FROM inv_mappings`),
-    S.one(`SELECT MAX(day) d, COUNT(*) c FROM sales_daily WHERE day >= ?`, addDays(S.salesToday(), -3)), S.setting("fifo_opening_days", 90)].map((x) => JSON.stringify(x)).join("|");
+    S.one(`SELECT MAX(day) d, COUNT(*) c FROM sales_daily WHERE day >= ?`, addDays(S.salesToday(), -3)), S.setting("fifo_opening_days", 90),
+    S.one(`SELECT COUNT(*) c, MAX(day) d, COALESCE(SUM(ship),0) s FROM ledger_daily`), S.one(`SELECT COUNT(*) c, COALESCE(SUM(qty),0) q FROM ledger_receipts`),
+    S.one(`SELECT COALESCE(SUM(qty),0) q FROM stock`), S.one(`SELECT COUNT(*) c, COALESCE(SUM(units),0) u FROM fba_shipments`)].map((x) => JSON.stringify(x)).join("|");
   if (fifoCache && fifoCache.key === key && Date.now() - fifoCache.fifo.at < 30 * 60_000) return fifoCache.fifo;
   const today = S.salesToday();
-  // ---- layers (landed cost per received unit) ----
+  // ---- purchase layers (landed cost per received unit) ----
   const lines = S.all(`SELECT i.product_id, i.qty, i.received, i.price, i.discount, i.extra_cost, p.id po, p.status, p.created_at, p.submitted_at, p.received_at, p.expected_on,
                          COALESCE(p.shipping_cost,0) + COALESCE(p.other_cost,0) - COALESCE(p.discount,0) hdr
                        FROM po_items i JOIN purchase_orders p ON p.id=i.po_id WHERE p.status NOT IN ('Deleted','Draft')`);
   const poVal = new Map<number, number>();
   for (const l of lines) poVal.set(l.po, (poVal.get(l.po) || 0) + l.qty * l.price);
-  const layers = new Map<number, { day: string; qty: number; cost: number; po: number }[]>();
+  const layers = new Map<number, Layer[]>();
   let nLayers = 0;
   for (const l of lines) {
     if (!l.product_id) continue;
@@ -288,25 +304,29 @@ export function fifo(S: Store): Fifo {
     const share = (poVal.get(l.po) || 0) > 0 ? (l.qty * l.price) / poVal.get(l.po)! : 0;
     const cost = l.price + ((l.extra_cost || 0) - (l.discount || 0)) / l.qty + (l.hdr * share) / l.qty;
     if (!layers.has(l.product_id)) layers.set(l.product_id, []);
-    layers.get(l.product_id)!.push({ day: layerDay(l, today), qty: units, cost: Math.max(0, cost), po: l.po });
+    layers.get(l.product_id)!.push({ day: layerDay(l, today), qty: units, cost: Math.max(0, cost), ref: `PO ${l.po}` });
     nLayers++;
   }
-  for (const ls of layers.values()) ls.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.po - b.po);
+  for (const ls of layers.values()) ls.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.ref.localeCompare(b.ref, undefined, { numeric: true }));
   // ---- units sold per product per day (kits split into parts) ----
   const skuParts = new Map<string, { productId: number; qty: number }[]>();
   for (const m of S.all(`SELECT sku, product_id, qty FROM inv_mappings`)) { if (!skuParts.has(m.sku)) skuParts.set(m.sku, []); skuParts.get(m.sku)!.push({ productId: m.product_id, qty: m.qty }); }
   const sold = new Map<number, Map<string, number>>();
   const start = S.one(`SELECT MIN(day) d FROM sales_daily WHERE units > 0`)?.d || today;
-  for (const r of S.all(`SELECT day, sku, SUM(units) u FROM sales_daily WHERE units > 0 GROUP BY day, sku`)) {
+  const ledgerStart: string | null = S.one(`SELECT MIN(day) d FROM ledger_daily`)?.d || null;
+  const cut = ledgerStart || "9999-12-31";
+  for (const r of S.all(`SELECT day, sku, SUM(units) u FROM sales_daily WHERE units > 0 AND day < ? GROUP BY day, sku`, cut)) {
     for (const p of skuParts.get(r.sku) || []) {
       if (!sold.has(p.productId)) sold.set(p.productId, new Map());
       const m = sold.get(p.productId)!; m.set(r.day, (m.get(r.day) || 0) + r.u * p.qty);
     }
   }
-  // ---- opening stock: of the layers bought before sales history starts, keep the newest ones covering N days of sales ----
+  // ---- phase A: one pool per product (warehouse + FBA together) until the ledger starts ----
+  // opening stock: of the layers bought before sales history starts, keep the newest ones covering N days of sales
   const openDays = Number(S.setting("fifo_opening_days", 90)) || 90;
   const dayCost = new Map<number, { days: string[]; costs: number[] }>();
-  const remaining = new Map<number, { qty: number; value: number }>(), uncovered = new Map<number, number>();
+  const uncovered = new Map<number, number>();
+  const pool = new Map<number, Layer[]>(), future = new Map<number, Layer[]>(), lastCostOf = new Map<number, number>();
   const pids = new Set<number>([...layers.keys(), ...sold.keys()]);
   for (const pid of pids) {
     let ls = (layers.get(pid) || []).map((x) => ({ ...x }));
@@ -314,16 +334,20 @@ export function fifo(S: Store): Fifo {
     const pre = ls.filter((x) => x.day < start);
     if (pre.length) {
       let want = 0; for (const [d, u] of s) if (d < addDays(start, openDays)) want += u;
-      const keep: typeof ls = [];
+      const keep: Layer[] = [];
       for (let i = pre.length - 1; i >= 0 && (want > 0 || !keep.length); i--) { keep.unshift(pre[i]); want -= pre[i].qty; } // at least the latest purchase
       ls = [...keep.map((x) => ({ ...x, day: start })), ...ls.filter((x) => x.day >= start)];
     }
-    const days = [...new Set([...s.keys(), ...ls.map((x) => x.day)])].sort();
+    const before = ls.filter((x) => x.day <= cut); // bought by the ledger's first day: there for Amazon's opening stock
+    future.set(pid, ls.filter((x) => x.day > cut));
+    const days = [...new Set([...s.keys(), ...before.map((x) => x.day)])].sort();
     const out = { days: [] as string[], costs: [] as number[] };
-    let li = 0, avail: typeof ls = [], lastCost = ls[0]?.cost ?? null, miss = 0;
+    let li = 0, lastCost = ls[0]?.cost ?? null, miss = 0;
+    const avail: Layer[] = [];
     for (const d of days) {
-      while (li < ls.length && ls[li].day <= d) avail.push({ ...ls[li++] });
-      let u = s.get(d) || 0, cost = 0, units = u;
+      while (li < before.length && before[li].day <= d) avail.push({ ...before[li++] });
+      let u = s.get(d) || 0, cost = 0;
+      const units = u;
       while (u > 0 && avail.length) {
         const take = Math.min(u, avail[0].qty);
         cost += take * avail[0].cost; lastCost = avail[0].cost; u -= take; avail[0].qty -= take;
@@ -336,25 +360,191 @@ export function fifo(S: Store): Fifo {
       out.days.push(d);
       out.costs.push(units ? cost / units : (avail[0]?.cost ?? (li < ls.length ? ls[li].cost : lastCost ?? 0)));
     }
+    while (li < before.length) avail.push({ ...before[li++] });
     dayCost.set(pid, out);
-    remaining.set(pid, { qty: avail.reduce((a, x) => a + x.qty, 0) + ls.slice(li).reduce((a, x) => a + x.qty, 0), value: avail.reduce((a, x) => a + x.qty * x.cost, 0) + ls.slice(li).reduce((a, x) => a + x.qty * x.cost, 0) });
+    pool.set(pid, avail);
+    if (lastCost !== null) lastCostOf.set(pid, lastCost);
     if (miss) uncovered.set(pid, miss);
   }
-  const f: Fifo = { at: Date.now(), start, dayCost, remaining, uncovered, layers: nLayers, skuParts };
+  const base = { at: Date.now(), start, ledgerStart, dayCost, uncovered, layers: nLayers, skuParts };
+  if (!ledgerStart) {
+    const remaining = new Map<number, { qty: number; value: number }>();
+    for (const [pid, q] of pool) { const f = future.get(pid) || []; remaining.set(pid, { qty: [...q, ...f].reduce((a, x) => a + x.qty, 0), value: [...q, ...f].reduce((a, x) => a + x.qty * x.cost, 0) }); }
+    const f: Fifo = { ...base, skuDay: new Map(), losses: [], remaining, wh: pool, fba: new Map(), fbaHist: new Map(), trimmed: new Map() };
+    fifoCache = { key, fifo: f };
+    return f;
+  }
+
+  // ---- phase B inputs: Amazon's ledger, the FBA shipments, merchant-fulfilled sales ----
+  const ledByDay = new Map<string, any[]>();
+  for (const r of S.all(`SELECT * FROM ledger_daily ORDER BY day`)) { if (!ledByDay.has(r.day)) ledByDay.set(r.day, []); ledByDay.get(r.day)!.push(r); }
+  const recByDay = new Map<string, any[]>(), firstRec = new Map<string, string>(), recUnits = new Map<string, Map<string, number>>();
+  for (const r of S.all(`SELECT day, sku, shipment_id, qty FROM ledger_receipts WHERE day >= ? ORDER BY day`, ledgerStart)) {
+    if (!recByDay.has(r.day)) recByDay.set(r.day, []); recByDay.get(r.day)!.push(r);
+    if (!r.shipment_id) continue;
+    if (!firstRec.has(r.shipment_id)) firstRec.set(r.shipment_id, r.day);
+    if (r.qty > 0) { if (!recUnits.has(r.shipment_id)) recUnits.set(r.shipment_id, new Map()); const m = recUnits.get(r.shipment_id)!; m.set(r.sku, (m.get(r.sku) || 0) + r.qty); }
+  }
+  // when each shipment left the warehouse, and what was in it
+  const dedAt = new Map<string, number>(S.all(`SELECT ref, at FROM ship_deductions`).map((r) => [r.ref, r.at]));
+  const planOf = new Map<string, number>();
+  const ships = new Map<string, { day: string; items: Map<string, number> }>();
+  for (const f of S.all(`SELECT shipment_id, plan_id, status, items_json, created_day, first_seen FROM fba_shipments`)) {
+    if (/CANCELLED|DELETED/.test(f.status || "") && !firstRec.has(f.shipment_id)) continue;
+    let items: any[] = []; try { items = JSON.parse(f.items_json || "[]"); } catch { /* bad json */ }
+    const m = new Map<string, number>();
+    for (const it of items) if (it.sku && (it.shipped || it.received)) m.set(it.sku, Math.max(it.shipped || 0, it.received || 0));
+    if (!m.size && !firstRec.has(f.shipment_id)) continue;
+    const ded = dedAt.get(f.shipment_id) ?? (f.plan_id ? dedAt.get(`PLAN-${f.plan_id}`) : undefined);
+    if (f.plan_id) planOf.set(f.shipment_id, f.plan_id);
+    let day = ded ? dayOf(ded) : f.created_day || (f.first_seen ? dayOf(f.first_seen) : null) || firstRec.get(f.shipment_id) || today;
+    if (firstRec.has(f.shipment_id) && firstRec.get(f.shipment_id)! < day) day = firstRec.get(f.shipment_id)!;
+    ships.set(f.shipment_id, { day, items: m });
+  }
+  for (const [id, m] of recUnits) { // shipments we don't have (older, or made elsewhere): what Amazon received, on the first receipt day
+    const sh = ships.get(id) || { day: firstRec.get(id)!, items: new Map<string, number>() };
+    for (const [sku, q] of m) if (!sh.items.has(sku)) sh.items.set(sku, q);
+    ships.set(id, sh);
+  }
+  const shipsByDay = new Map<string, [string, Map<string, number>][]>();
+  for (const [id, sh] of ships) {
+    // shipped and fully received before the ledger: already inside Amazon's opening balance
+    if (sh.day < ledgerStart && !firstRec.has(id)) continue;
+    const d = sh.day < ledgerStart ? ledgerStart : sh.day;
+    if (!shipsByDay.has(d)) shipsByDay.set(d, []); shipsByDay.get(d)!.push([id, sh.items]);
+  }
+  const fbm = new Set(S.all(`SELECT sku FROM products WHERE fulfillment='FBM'`).map((r) => r.sku));
+  const fbmByDay = new Map<string, any[]>();
+  if (fbm.size) for (const r of S.all(`SELECT day, sku, SUM(units) u FROM sales_daily WHERE units > 0 AND day >= ? GROUP BY day, sku`, ledgerStart))
+    if (fbm.has(r.sku)) { if (!fbmByDay.has(r.day)) fbmByDay.set(r.day, []); fbmByDay.get(r.day)!.push(r); }
+  const opening = (ledByDay.get(ledgerStart) || []).filter((r) => r.start_bal > 0);
+  const actual = new Map<number, number>(S.all(`SELECT product_id, SUM(qty) q FROM stock GROUP BY product_id`).map((r) => [r.product_id, r.q]));
+
+  // ---- phase B: warehouse queue per product → FBA queue per SKU, day by day ----
+  const run = (trim: Map<number, number>) => {
+    const wq = new Map<number, Layer[]>([...pool].map(([k, v]) => [k, v.map((x) => ({ ...x }))]));
+    const fut = new Map<number, Layer[]>([...future].map(([k, v]) => [k, v.map((x) => ({ ...x }))]));
+    const fq = new Map<string, Layer[]>(), hist = new Map<string, Hist[]>(), skuDay = new Map<string, { days: string[]; costs: number[] }>();
+    const shipCost = new Map<string, { cost: number; parts: Part[] } | null>(), losses: Fifo["losses"] = [], miss = new Map<number, number>();
+    const pDay = new Map<number, { days: string[]; costs: number[] }>(), lastSku = new Map<string, number>(), last = new Map(lastCostOf);
+    const W = (pid: number) => { let q = wq.get(pid); if (!q) { q = []; wq.set(pid, q); } return q; };
+    const takeWh = (pid: number, units: number) => { // cost of `units` leaving the warehouse, oldest first
+      const q = W(pid); let u = units, cost = 0;
+      while (u > 1e-9 && q.length) { const t = Math.min(u, q[0].qty); cost += t * q[0].cost; last.set(pid, q[0].cost); u -= t; q[0].qty -= t; if (q[0].qty <= 1e-9) q.shift(); }
+      if (u > 1e-9) { const f = fut.get(pid) || []; cost += u * (f[0]?.cost ?? last.get(pid) ?? 0); miss.set(pid, (miss.get(pid) || 0) + u); }
+      return units ? cost / units : (q[0]?.cost ?? last.get(pid) ?? 0);
+    };
+    const costSku = (sku: string, units: number) => {
+      const parts = skuParts.get(sku); if (!parts?.length) return null;
+      const P = parts.map((p) => ({ pid: p.productId, per: p.qty, cost: takeWh(p.productId, units * p.qty) }));
+      return { cost: P.reduce((a, p) => a + p.per * p.cost, 0), parts: P };
+    };
+    const F = (sku: string) => { let q = fq.get(sku); if (!q) { q = []; fq.set(sku, q); } return q; };
+    const addLayer = (sku: string, l: Layer, front = false) => {
+      const h: Hist = { ref: l.ref, day: l.day, qty: l.qty, cost: l.cost, out: null }; l.h = h;
+      if (!hist.has(sku)) hist.set(sku, []); hist.get(sku)!.push(h);
+      if (front) F(sku).unshift(l); else F(sku).push(l);
+    };
+    const takeFba = (sku: string, units: number, day: string) => { // returns total cost, oldest first
+      const q = F(sku); let u = units, cost = 0;
+      while (u > 1e-9 && q.length) { const t = Math.min(u, q[0].qty); cost += t * q[0].cost; lastSku.set(sku, q[0].cost); u -= t; q[0].qty -= t; if (q[0].qty <= 1e-9) { if (q[0].h) q[0].h.out = day; q.shift(); } }
+      if (u > 1e-9) { // more left Amazon than we know went in: the warehouse's current cost
+        const c = lastSku.get(sku) ?? costSku(sku, 0)?.cost ?? 0; cost += u * c;
+      }
+      return cost;
+    };
+    const frontCost = (sku: string) => F(sku)[0]?.cost ?? lastSku.get(sku) ?? costSku(sku, 0)?.cost ?? null;
+    const frontParts = (sku: string) => F(sku)[0]?.parts;
+    // opening: Amazon's balance on the first ledger day takes the oldest units of the pool
+    for (const r of opening.sort((a, b) => a.sku.localeCompare(b.sku))) {
+      const c = costSku(r.sku, r.start_bal); if (!c) continue;
+      addLayer(r.sku, { qty: r.start_bal, cost: c.cost, parts: c.parts, day: ledgerStart, ref: "At Amazon when the ledger starts" });
+    }
+    for (const [pid, n] of trim) { // stock the warehouse no longer has: drop the oldest units (now or arriving later)
+      let u = n;
+      for (const l of [...W(pid), ...(fut.get(pid) || [])]) { if (u <= 0) break; const t = Math.min(u, l.qty); l.qty -= t; u -= t; }
+      wq.set(pid, W(pid).filter((l) => l.qty > 1e-9)); fut.set(pid, (fut.get(pid) || []).filter((l) => l.qty > 1e-9));
+    }
+    for (let d = ledgerStart; d <= today; d = addDays(d, 1)) {
+      for (const [pid, f] of fut) while (f.length && f[0].day <= d) W(pid).push(f.shift()!);
+      for (const [id, items] of shipsByDay.get(d) || []) for (const [sku, units] of items) shipCost.set(id + "|" + sku, costSku(sku, units));
+      for (const r of fbmByDay.get(d) || []) { const c = costSku(r.sku, r.u); if (c) pushDay(skuDay, r.sku, d, c.cost); }
+      const recs = recByDay.get(d) || [];
+      const rows = ledByDay.get(d) || [];
+      const skus = new Set([...rows.map((r) => r.sku), ...recs.map((r) => r.sku)]);
+      for (const sku of skus) {
+        if (!skuParts.get(sku)?.length) continue;
+        const row = rows.find((r) => r.sku === sku) || { rec: 0, ship: 0, ret: 0, vend: 0, found: 0, lost: 0, dmg: 0, disp: 0, other: 0, unk: 0 };
+        let recDetail = 0;
+        for (const x of recs.filter((x) => x.sku === sku)) {
+          recDetail += x.qty;
+          if (x.qty > 0) {
+            let c = shipCost.get(x.shipment_id + "|" + sku);
+            if (!c) { c = costSku(sku, x.qty); shipCost.set(x.shipment_id + "|" + sku, c); }
+            if (c) addLayer(sku, { qty: x.qty, cost: c.cost, parts: c.parts, day: d, ref: x.shipment_id || "Receipt" });
+          } else { let u = -x.qty; const q = F(sku); while (u > 0 && q.length) { const l = q[q.length - 1]; const t = Math.min(u, l.qty); l.qty -= t; u -= t; if (l.h) l.h.qty -= t; if (l.qty <= 1e-9) q.pop(); } }
+        }
+        const extra = (row.rec || 0) - recDetail; // receipts without a shipment reference
+        if (extra > 0) { const c = costSku(sku, extra); if (c) addLayer(sku, { qty: extra, cost: c.cost, parts: c.parts, day: d, ref: "Receipt" }); }
+        if (row.ret > 0) { const c = frontCost(sku); if (c !== null) addLayer(sku, { qty: row.ret, cost: c, parts: frontParts(sku), day: d, ref: "Customer returns" }, true); }
+        const sold = -(row.ship || 0);
+        if (sold > 0) pushDay(skuDay, sku, d, takeFba(sku, sold, d) / sold);
+        else if (sold < 0) { const c = frontCost(sku); if (c !== null) addLayer(sku, { qty: -sold, cost: c, parts: frontParts(sku), day: d, ref: "Shipment reversal" }, true); }
+        const removed = -(row.vend || 0);
+        if (removed > 0) { // removal orders come back to the warehouse at the cost they went out at
+          const parts = frontParts(sku); takeFba(sku, removed, d);
+          for (const p of parts || []) W(p.pid).push({ qty: removed * p.per, cost: p.cost, day: d, ref: `Removal ${sku}` });
+        }
+        const lost = -((row.lost || 0) + (row.disp || 0) + (row.dmg || 0) + (row.found || 0)), other = -((row.other || 0) + (row.unk || 0));
+        if (lost > 0) { const v = takeFba(sku, lost, d); losses.push({ day: d, sku, units: lost, value: v }); }
+        else if (lost < 0) { const c = frontCost(sku); if (c !== null) { addLayer(sku, { qty: -lost, cost: c, parts: frontParts(sku), day: d, ref: "Found" }, true); losses.push({ day: d, sku, units: lost, value: lost * c }); } }
+        if (other > 0) takeFba(sku, other, d);
+        else if (other < 0) { const c = frontCost(sku); if (c !== null) addLayer(sku, { qty: -other, cost: c, parts: frontParts(sku), day: d, ref: "Other" }, true); }
+        if (sold <= 0) { const c = frontCost(sku); if (c !== null) pushDay(skuDay, sku, d, c); }
+      }
+      for (const [pid, q] of wq) { const c = q[0]?.cost ?? fut.get(pid)?.[0]?.cost; if (c !== undefined) pushDay(pDay, pid, d, c); }
+    }
+    return { wq, fut, fq, hist, skuDay, losses, miss, pDay };
+  };
+  let R = run(new Map());
+  // true up: the warehouse can't hold more than you really have — the extra is the oldest units (lost, written off, unmapped sales…)
+  const trimmed = new Map<number, number>();
+  for (const [pid, q] of R.wq) {
+    if (!actual.has(pid)) continue;
+    const left = q.reduce((a, x) => a + x.qty, 0), extra = left - Math.max(0, actual.get(pid) || 0);
+    if (extra > 0.5) trimmed.set(pid, Math.round(extra));
+  }
+  if (trimmed.size) R = run(trimmed);
+  // product day costs: the pool before the ledger, the warehouse's next unit after
+  for (const [pid, o] of R.pDay) {
+    const pre = dayCost.get(pid) || { days: [], costs: [] };
+    const i = pre.days.findIndex((x) => x >= ledgerStart);
+    const keep = i < 0 ? pre : { days: pre.days.slice(0, i), costs: pre.costs.slice(0, i) };
+    dayCost.set(pid, { days: [...keep.days, ...o.days], costs: [...keep.costs, ...o.costs] });
+  }
+  for (const [pid, n] of R.miss) uncovered.set(pid, (uncovered.get(pid) || 0) + n);
+  // what's left, per product: the warehouse (and POs arriving later) + units inside each SKU's FBA layers
+  const remaining = new Map<number, { qty: number; value: number }>();
+  const addR = (pid: number, q: number, v: number) => { const r = remaining.get(pid) || { qty: 0, value: 0 }; r.qty += q; r.value += v; remaining.set(pid, r); };
+  for (const [pid, q] of R.wq) for (const l of q) addR(pid, l.qty, l.qty * l.cost);
+  for (const [pid, q] of R.fut) for (const l of q) addR(pid, l.qty, l.qty * l.cost);
+  for (const [, q] of R.fq) for (const l of q) for (const p of l.parts || []) addR(p.pid, l.qty * p.per, l.qty * p.per * p.cost);
+  const f: Fifo = { ...base, skuDay: R.skuDay, losses: R.losses, remaining, wh: R.wq, fba: R.fq, fbaHist: R.hist, trimmed };
   fifoCache = { key, fifo: f };
   return f;
 }
 
-/** Unit cost of a product on a day (binary search in its FIFO day list). */
-function productCostOn(f: Fifo, pid: number, day: string): number | null {
-  const dc = f.dayCost.get(pid);
-  if (!dc || !dc.days.length) return null;
-  let lo = 0, hi = dc.days.length - 1, ans = 0;
-  if (day < dc.days[0]) return dc.costs[0];
-  while (lo <= hi) { const mid = (lo + hi) >> 1; if (dc.days[mid] <= day) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
-  return dc.costs[ans];
+function costOn(o: { days: string[]; costs: number[] } | undefined, day: string): number | null {
+  if (!o || !o.days.length) return null;
+  if (day < o.days[0]) return o.costs[0];
+  let lo = 0, hi = o.days.length - 1, ans = 0;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (o.days[mid] <= day) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+  return o.costs[ans];
 }
+/** Unit cost of a product on a day (binary search in its FIFO day list). */
+function productCostOn(f: Fifo, pid: number, day: string): number | null { return costOn(f.dayCost.get(pid), day); }
 export function skuCostOn(S: Store, f: Fifo, sku: string, day: string, manual: Map<string, number>): { cost: number | null; source: string } {
+  if (f.ledgerStart && day >= f.ledgerStart) { const c = costOn(f.skuDay.get(sku), day); if (c !== null) return { cost: c, source: "fba" }; }
   const parts = f.skuParts.get(sku);
   if (parts?.length) {
     let c = 0;
@@ -455,7 +645,7 @@ export function pnl(S: Store, from: string, to: string, group: string) {
   const adDays = new Set(ads.map((r) => r.day));
   const titles = new Map(S.all(`SELECT sku, title, asin, image FROM products`).map((r) => [r.sku, r]));
   const L = (): any => ({ sales: 0, promos: 0, refunds: 0, selling_fees: 0, fba_fees: 0, refund_fees: 0, storage_fees: 0, inbound_fees: 0, account_fees: 0, other_fees: 0,
-    reimburse: 0, ads: 0, cogs: 0, expenses: 0, units: 0, refundUnits: 0, orders: 0 });
+    reimburse: 0, inv_loss: 0, ads: 0, cogs: 0, expenses: 0, units: 0, refundUnits: 0, orders: 0 });
   const tot = L(), per = new Map<string, any>(), bySku = new Map<string, any>();
   const cats = new Map<string, { cat: string; g: string; label: string; amount: number; n: number }>();
   const add = (o: any, k: string, v: number) => { o[k] = (o[k] || 0) + v; };
@@ -482,6 +672,8 @@ export function pnl(S: Store, from: string, to: string, group: string) {
     if (c.g === "ads" && adDays.has(r.day)) continue; // that day's ads come from the Amazon Ads data instead
     add(tot, c.g, r.amount); add(P(r.day), c.g, r.amount); add(K(r.sku || "(account level)"), c.g, r.amount);
   }
+  // units Amazon lost / damaged / disposed of (net of found), at their FIFO cost — next to the reimbursements
+  for (const l of f.losses) if (l.day >= from && l.day <= to) { add(tot, "inv_loss", -l.value); add(P(l.day), "inv_loss", -l.value); add(K(l.sku), "inv_loss", -l.value); }
   for (const a of ads) { add(tot, "ads", -a.spend); add(P(a.day), "ads", -a.spend); add(K(a.sku || "(account level)"), "ads", -a.spend); }
   const expCats = new Map<string, number>();
   for (const e of S.all(`SELECT * FROM expenses`)) for (const x of expenseDays(e, from, to)) {
@@ -491,7 +683,7 @@ export function pnl(S: Store, from: string, to: string, group: string) {
   const finish = (o: any) => {
     o.netSales = o.sales + o.promos + o.refunds;
     o.amazonFees = o.selling_fees + o.fba_fees + o.refund_fees + o.storage_fees + o.inbound_fees + o.account_fees + o.other_fees + o.reimburse;
-    o.grossProfit = o.netSales + o.amazonFees + o.cogs;
+    o.grossProfit = o.netSales + o.amazonFees + o.cogs + (o.inv_loss || 0);
     o.netProfit = o.grossProfit + o.ads + o.expenses;
     o.margin = o.netSales ? o.netProfit / o.netSales : null;
     o.grossMargin = o.netSales ? o.grossProfit / o.netSales : null;
@@ -512,7 +704,7 @@ export function pnl(S: Store, from: string, to: string, group: string) {
     categories: [...cats.values()].map((c) => ({ ...c, amount: round2(c.amount) })).sort((a, b) => a.g.localeCompare(b.g) || a.amount - b.amount),
     groups: GROUPS,
     coverage: { financeDays: syncedDays.length, days: span, deferred: round2(syncedDays.reduce((a, r) => a + (r.deferred || 0), 0)), progress: S.setting("fin_progress", null),
-      adDays: adDays.size, noCost: [...noCost].map(([sku, units]) => ({ sku, units })).sort((a, b) => b.units - a.units), fifoStart: f.start, layers: f.layers },
+      adDays: adDays.size, noCost: [...noCost].map(([sku, units]) => ({ sku, units })).sort((a, b) => b.units - a.units), fifoStart: f.start, layers: f.layers, ledgerStart: f.ledgerStart },
   };
 }
 
@@ -558,6 +750,26 @@ export async function financeRoutes(S: Store, request: Request, path: string, me
     const pid = Number(q.get("product"));
     return S.all(`SELECT p.id po, p.vendor_name, p.status, p.created_at, p.expected_on, p.received_at, i.qty, i.received, i.price, i.case_qty FROM po_items i JOIN purchase_orders p ON p.id=i.po_id
                   WHERE i.product_id=? AND p.status NOT IN ('Deleted','Draft') ORDER BY COALESCE(p.received_at, p.created_at) DESC LIMIT 200`, pid);
+  }
+  const fp = path.match(/^\/api\/fifo\/product\/(\d+)$/);
+  if (fp && method === "GET") {
+    const pid = Number(fp[1]), f = fifo(S), today = S.salesToday();
+    const skus = S.all(`SELECT m.sku, m.qty, p.asin, p.title, p.fulfillment FROM inv_mappings m LEFT JOIN products p ON p.sku=m.sku WHERE m.product_id=?`, pid);
+    const from90 = addDays(today, -90);
+    return {
+      ledger: ledgerStatus(S), ledgerStart: f.ledgerStart, start: f.start, trimmed: f.trimmed.get(pid) || 0, uncovered: Math.round(f.uncovered.get(pid) || 0),
+      costToday: (() => { const c = productCostOn(f, pid, today); return c === null ? null : r4(c); })(),
+      warehouse: (f.wh.get(pid) || []).filter((l) => l.qty > 1e-9).map((l) => ({ ref: l.ref, day: l.day, qty: Math.round(l.qty), cost: r4(l.cost) })),
+      skus: skus.map((k) => {
+        const c = skuCostOn(S, f, k.sku, today, new Map());
+        const hist = f.fbaHist.get(k.sku) || [];
+        const loss = f.losses.filter((l) => l.sku === k.sku && l.day >= from90);
+        return { sku: k.sku, asin: k.asin, title: k.title, per: k.qty, fulfillment: k.fulfillment, costToday: c.cost === null ? null : r4(c.cost), source: c.source,
+          layers: (f.fba.get(k.sku) || []).filter((l) => l.qty > 1e-9).map((l) => ({ ref: l.ref, day: l.day, qty: Math.round(l.qty), cost: r4(l.cost) })),
+          soldOut: hist.filter((h) => h.out).slice(-8).reverse().map((h) => ({ ref: h.ref, day: h.day, qty: h.qty, cost: r4(h.cost), out: h.out })),
+          lost90: { units: loss.reduce((a, l) => a + l.units, 0), value: round2(loss.reduce((a, l) => a + l.value, 0)) } };
+      }),
+    };
   }
   if (path === "/api/fifo/apply" && method === "POST") { need(mgr, "Managers only."); return { ok: true, updated: applyFifoAvgCost(S) }; }
   if (path === "/api/fifo/settings" && method === "PUT") { need(mgr, "Managers only."); const b = await body(); S.setSetting("fifo_opening_days", Math.max(0, Math.min(730, n(b.openingDays) || 90))); invalidateFifo(); return { ok: true }; }

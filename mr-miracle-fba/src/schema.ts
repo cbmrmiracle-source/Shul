@@ -94,6 +94,9 @@ CREATE TABLE IF NOT EXISTS asin_records (id INTEGER PRIMARY KEY AUTOINCREMENT, d
 CREATE INDEX IF NOT EXISTS asin_records_asin ON asin_records(asin);
 CREATE INDEX IF NOT EXISTS asin_records_rem ON asin_records(reminder);
 CREATE TABLE IF NOT EXISTS expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, category TEXT, amount REAL, start_day TEXT, end_day TEXT, repeat TEXT DEFAULT 'once', note TEXT, created_by TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS ledger_daily (day TEXT, sku TEXT, rec INTEGER, ship INTEGER, ret INTEGER, vend INTEGER, xfer INTEGER, found INTEGER, lost INTEGER,
+  dmg INTEGER, disp INTEGER, other INTEGER, unk INTEGER, start_bal INTEGER, end_bal INTEGER, PRIMARY KEY (day, sku));
+CREATE TABLE IF NOT EXISTS ledger_receipts (day TEXT, sku TEXT, shipment_id TEXT, qty INTEGER, PRIMARY KEY (day, sku, shipment_id));
 CREATE TABLE IF NOT EXISTS ship_deductions (ref TEXT PRIMARY KEY, warehouse_id INTEGER, at INTEGER, user TEXT, units REAL, value REAL, lines TEXT);
 CREATE TABLE IF NOT EXISTS box_specs (sku TEXT PRIMARY KEY, units_per_box INTEGER, length REAL, width REAL, height REAL, weight REAL, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS ship_items (plan_id INTEGER, sku TEXT, asin TEXT, fnsku TEXT, qty INTEGER, PRIMARY KEY (plan_id, sku));
