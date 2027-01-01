@@ -4,6 +4,7 @@
 import type { Store } from "./store";
 import { PROCESSORS, pendingReport, requestReport } from "./sync";
 import { addDays, streamTsv } from "./util";
+import { RateLimited } from "./amazon";
 
 const cell = (r: Record<string, string>, k: string) => String(r[`"${k}"`] ?? r[k] ?? "").replace(/^"|"$/g, "").trim();
 const int = (v: string) => { const x = Math.round(Number(v.replace(/[",\s]/g, ""))); return Number.isFinite(x) ? x : 0; };
@@ -61,46 +62,49 @@ PROCESSORS.ledger_rec = async (S, res, gzip, p: { from: string; to: string }) =>
   return n;
 };
 
-interface LedgerState { start: string; next: string | null; tries: number; lastDaily: number; firstOk: boolean }
+interface LedgerState { start: string; next: string | null; to?: string | null; daily?: boolean; tries: number; lastDaily: number; firstOk: boolean; waitUntil?: number }
 
-/** One step of the ledger sync per tick. Returns a status line, or false while reports are pending. */
+/** One step of the ledger sync per tick (one report request at most). Returns a status line, or false while working. */
 export async function syncLedger(S: Store): Promise<string | false> {
   if (pendingReport(S, "ledger_sum") || pendingReport(S, "ledger_rec")) return false;
   const today = S.salesToday(), y = addDays(today, -1);
   let st = S.setting<LedgerState | null>("ledger_sync", null);
-  if (!st) { const s0 = addDays(today, -580).slice(0, 8) + "01"; st = { start: s0, next: s0, tries: 0, lastDaily: 0, firstOk: false }; }
-  const last = (kind: string) => S.one(`SELECT status, params FROM report_jobs WHERE kind=? ORDER BY id DESC LIMIT 1`, kind);
-  if (st.next) {
-    // the window just requested: did it work?
-    const a = last("ledger_sum"), b = last("ledger_rec");
-    const mine = (j: any) => j && JSON.parse(j.params || "{}").from === st!.next;
-    if (mine(a) && mine(b)) {
-      const ok = (j: any) => ["done", "empty"].includes(j.status);
-      if (ok(a) && ok(b)) { st.firstOk = true; st.tries = 0; st.next = st.next >= y.slice(0, 8) + "01" ? null : nextMonth(st.next); if (!st.next) st.lastDaily = Date.now(); }
-      else if (!st.firstOk) { st.start = nextMonth(st.next); st.next = st.start; st.tries = 0; } // older than Amazon keeps: start a month later
-      else if (++st.tries >= 3) { S.log("ledger", `skipping ${st.next} after 3 failures`); st.tries = 0; st.next = nextMonth(st.next); }
-      S.setSetting("ledger_sync", st);
-      if (!st.next) return "ledger back-filled";
-    }
-    if (st.next && st.next > today) { st.next = null; S.setSetting("ledger_sync", st); return "ledger back-filled"; }
-    if (st.next) {
-      const from = st.next, to = monthEnd(from) < y ? monthEnd(from) : y;
-      const [a0, b0] = range(from, to);
-      const params = { from, to, first: from === st.start };
-      await requestReport(S, "ledger_sum", "GET_LEDGER_SUMMARY_VIEW_DATA", params, a0, b0, { aggregateByLocation: "COUNTRY", aggregatedByTimePeriod: "DAILY" });
-      await requestReport(S, "ledger_rec", "GET_LEDGER_DETAIL_VIEW_DATA", params, a0, b0, { eventType: "Receipts" });
-      S.setSetting("ledger_sync", st);
-      return false;
-    }
+  if (!st) { const s0 = addDays(today, -610).slice(0, 8) + "01"; st = { start: s0, next: s0, tries: 0, lastDaily: 0, firstOk: false }; }
+  if ((st.waitUntil || 0) > Date.now()) return false;
+  const save = () => S.setSetting("ledger_sync", st);
+  if (!st.next) {
+    // daily: the last 10 days again (Amazon adds and corrects ledger lines for a few days)
+    if (Date.now() - st.lastDaily < 20 * 3600_000) return "up to date";
+    st.next = addDays(y, -9) < st.start ? st.start : addDays(y, -9); st.to = y; st.daily = true; st.tries = 0; save();
   }
-  // daily: the last 10 days again (Amazon adds and corrects ledger lines for a few days)
-  if (Date.now() - st.lastDaily < 20 * 3600_000) return "up to date";
-  const from = addDays(y, -9) < st.start ? st.start : addDays(y, -9);
-  const [a0, b0] = range(from, y);
-  await requestReport(S, "ledger_sum", "GET_LEDGER_SUMMARY_VIEW_DATA", { from, to: y, first: from === st.start }, a0, b0, { aggregateByLocation: "COUNTRY", aggregatedByTimePeriod: "DAILY" });
-  await requestReport(S, "ledger_rec", "GET_LEDGER_DETAIL_VIEW_DATA", { from, to: y }, a0, b0, { eventType: "Receipts" });
-  st.lastDaily = Date.now(); S.setSetting("ledger_sync", st);
-  return `daily refresh ${from} → ${y}`;
+  const from = st.next!, to = st.daily ? (st.to || y) : (monthEnd(from) < y ? monthEnd(from) : y);
+  if (from > y) { st.next = null; st.daily = false; st.lastDaily = Date.now(); save(); return "ledger back-filled"; }
+  const last = (kind: string) => S.one(`SELECT status, params FROM report_jobs WHERE kind=? ORDER BY id DESC LIMIT 1`, kind);
+  const mine = (j: any) => { if (!j) return false; const p = JSON.parse(j.params || "{}"); return p.from === from && p.to === to; };
+  const a = last("ledger_sum"), b = last("ledger_rec");
+  const [a0, b0] = range(from, to);
+  const params = { from, to, first: from === st.start };
+  try {
+    if (!mine(a)) { await requestReport(S, "ledger_sum", "GET_LEDGER_SUMMARY_VIEW_DATA", params, a0, b0, { aggregateByLocation: "COUNTRY", aggregatedByTimePeriod: "DAILY" }); return false; }
+    if (!mine(b)) { await requestReport(S, "ledger_rec", "GET_LEDGER_DETAIL_VIEW_DATA", params, a0, b0, { eventType: "Receipts" }); return false; }
+  } catch (e) {
+    if (e instanceof RateLimited) { st.waitUntil = Date.now() + 3 * 60_000; save(); return false; } // Amazon: ~1 report request a minute, shared
+    throw e;
+  }
+  // both reports for this window have finished
+  const ok = (j: any) => ["done", "empty"].includes(j.status);
+  if (ok(a) && ok(b)) {
+    st.firstOk = true; st.tries = 0;
+    if (st.daily) { st.next = null; st.daily = false; st.lastDaily = Date.now(); save(); return `daily refresh ${from} → ${to}`; }
+    st.next = from >= y.slice(0, 8) + "01" ? null : nextMonth(from);
+    if (!st.next) st.lastDaily = Date.now();
+  } else if (!st.firstOk && !st.daily) { st.start = nextMonth(from); st.next = st.start; st.tries = 0; } // older than Amazon keeps: start a month later
+  else if (++st.tries >= 3) { S.log("ledger", `skipping ${from} after 3 failures`); st.tries = 0; if (st.daily) { st.next = null; st.daily = false; st.lastDaily = Date.now(); } else st.next = nextMonth(from); }
+  else { // retry this window: request both again
+    S.run(`UPDATE report_jobs SET params=? WHERE kind IN ('ledger_sum','ledger_rec') AND status NOT IN ('requested','processing') AND params LIKE ?`, JSON.stringify({ retry: true }), `%"from":"${from}"%`);
+  }
+  save();
+  return st.next ? false : "ledger back-filled";
 }
 
 export const ledgerStatus = (S: Store) => {
