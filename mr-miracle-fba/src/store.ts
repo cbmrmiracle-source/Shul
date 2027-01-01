@@ -201,6 +201,7 @@ export class Store extends DurableObject {
     } catch (e: any) {
       if (e instanceof RateLimited) return;
       this.mark(name, false, String(e.message || e).slice(0, 300));
+      console.log("task failed", name, String(e.message || e).slice(0, 300));
       this.log(name, e.message || String(e));
     }
   }
@@ -211,6 +212,15 @@ export class Store extends DurableObject {
     // warehouse location scan first: each test plan needs ~25 Amazon calls
     await this.task("ship_target", MIN, async () => { await runTargeting(this); return ""; }, 0.97);
     await pollReports(this);
+    // Amazon's FBA inventory ledger (FIFO: each SKU's own FBA cost layers) — early in the tick: it needs only 2 calls
+    await this.task("ledger", 10 * MIN, async () => syncLedger(this), 0.9);
+    // Buy Box status for every active listing the repricer / seller monitor don't already watch (SKUs page)
+    await this.task("buybox", 6 * HOUR, async () => {
+      const asins = this.all(`SELECT DISTINCT asin FROM products WHERE asin IS NOT NULL AND asin <> '' AND LOWER(status) LIKE 'active%'
+                              AND asin NOT IN (SELECT asin FROM tracked_asins)`).map((r) => r.asin);
+      enqueueOffers(this, asins, REASON_BUYBOX);
+      return `${asins.length} ASINs queued`;
+    }, 0.97);
 
     await this.task("listings", 12 * HOUR, async () => {
       if (pendingReport(this, "listings")) return false;
@@ -258,15 +268,6 @@ export class Store extends DurableObject {
       return `${asins.length} ASINs queued`;
     }, 0.97);
 
-    // Amazon's FBA inventory ledger (FIFO: each SKU's own FBA cost layers)
-    await this.task("ledger", 10 * MIN, async () => syncLedger(this), 0.9);
-    // Buy Box status for every active listing the repricer / seller monitor don't already watch (SKUs page)
-    await this.task("buybox", 6 * HOUR, async () => {
-      const asins = this.all(`SELECT DISTINCT asin FROM products WHERE asin IS NOT NULL AND asin <> '' AND LOWER(status) LIKE 'active%'
-                              AND asin NOT IN (SELECT asin FROM tracked_asins)`).map((r) => r.asin);
-      enqueueOffers(this, asins, REASON_BUYBOX);
-      return `${asins.length} ASINs queued`;
-    }, 0.97);
     await this.task("fifo_costs", 24 * HOUR, async () => `${applyFifoAvgCost(this)} product costs updated`, 0.8);
     await this.task("ads", 6 * HOUR, () => adsTick(this), 0.8);
     await this.task("fba_shipments", 2 * HOUR, async () => (await syncShipments(this)) ? "synced" : false, 0.9);
