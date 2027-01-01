@@ -62,7 +62,7 @@ PROCESSORS.ledger_rec = async (S, res, gzip, p: { from: string; to: string }) =>
   return n;
 };
 
-interface LedgerState { start: string; next: string | null; to?: string | null; daily?: boolean; tries: number; lastDaily: number; firstOk: boolean; waitUntil?: number }
+interface LedgerState { start: string; next: string | null; to?: string | null; daily?: boolean; tries: number; lastDaily: number; firstOk: boolean; waitUntil?: number; waits?: number }
 
 /** One step of the ledger sync per tick (one report request at most). Returns a status line, or false while working. */
 export async function syncLedger(S: Store): Promise<string | false> {
@@ -77,26 +77,32 @@ export async function syncLedger(S: Store): Promise<string | false> {
     if (Date.now() - st.lastDaily < 20 * 3600_000) return "up to date";
     st.next = addDays(y, -9) < st.start ? st.start : addDays(y, -9); st.to = y; st.daily = true; st.tries = 0; save();
   }
-  const from = st.next!, to = st.daily ? (st.to || y) : (monthEnd(from) < y ? monthEnd(from) : y);
+  // back-fill 3 months per report (Amazon throttles ledger reports on their own), the first month alone (it may be too old)
+  const from = st.next!, span = st.firstOk ? monthEnd(nextMonth(nextMonth(from))) : monthEnd(from);
+  const to = st.daily ? (st.to || y) : (span < y ? span : y);
   if (from > y) { st.next = null; st.daily = false; st.lastDaily = Date.now(); save(); return "ledger back-filled"; }
   const last = (kind: string) => S.one(`SELECT status, params FROM report_jobs WHERE kind=? ORDER BY id DESC LIMIT 1`, kind);
   const mine = (j: any) => { if (!j) return false; const p = JSON.parse(j.params || "{}"); return p.from === from && p.to === to; };
   const a = last("ledger_sum"), b = last("ledger_rec");
   const [a0, b0] = range(from, to);
   const params = { from, to, first: from === st.start };
-  try {
-    if (!mine(a)) { await requestReport(S, "ledger_sum", "GET_LEDGER_SUMMARY_VIEW_DATA", params, a0, b0, { aggregateByLocation: "COUNTRY", aggregatedByTimePeriod: "DAILY" }); return false; }
-    if (!mine(b)) { await requestReport(S, "ledger_rec", "GET_LEDGER_DETAIL_VIEW_DATA", params, a0, b0, { eventType: "Receipts" }); return false; }
-  } catch (e) {
-    if (e instanceof RateLimited) { st.waitUntil = Date.now() + 3 * 60_000; save(); return false; } // Amazon: ~1 report request a minute, shared
-    throw e;
+  if (!mine(a) || !mine(b)) {
+    try {
+      if (!mine(a)) await requestReport(S, "ledger_sum", "GET_LEDGER_SUMMARY_VIEW_DATA", params, a0, b0, { aggregateByLocation: "COUNTRY", aggregatedByTimePeriod: "DAILY" });
+      else await requestReport(S, "ledger_rec", "GET_LEDGER_DETAIL_VIEW_DATA", params, a0, b0, { eventType: "Receipts" });
+      st.waits = 0; save();
+    } catch (e) {
+      if (!(e instanceof RateLimited)) throw e;
+      st.waits = (st.waits || 0) + 1; st.waitUntil = Date.now() + Math.min(60, 5 * 2 ** (st.waits - 1)) * 60_000; save(); // 5, 10, 20, 40, 60 min
+    }
+    return false;
   }
   // both reports for this window have finished
   const ok = (j: any) => ["done", "empty"].includes(j.status);
   if (ok(a) && ok(b)) {
     st.firstOk = true; st.tries = 0;
     if (st.daily) { st.next = null; st.daily = false; st.lastDaily = Date.now(); save(); return `daily refresh ${from} → ${to}`; }
-    st.next = from >= y.slice(0, 8) + "01" ? null : nextMonth(from);
+    st.next = to >= y ? null : addDays(to, 1);
     if (!st.next) st.lastDaily = Date.now();
   } else if (!st.firstOk && !st.daily) { st.start = nextMonth(from); st.next = st.start; st.tries = 0; } // older than Amazon keeps: start a month later
   else if (++st.tries >= 3) { S.log("ledger", `skipping ${from} after 3 failures`); st.tries = 0; if (st.daily) { st.next = null; st.daily = false; st.lastDaily = Date.now(); } else st.next = nextMonth(from); }
