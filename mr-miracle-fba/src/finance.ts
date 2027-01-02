@@ -286,7 +286,7 @@ export function fifo(S: Store): Fifo {
   const key = [S.one(`SELECT COUNT(*) c, COALESCE(MAX(id),0) m, COALESCE(SUM(received),0) r FROM po_items`), S.one(`SELECT COUNT(*) c, COALESCE(SUM(qty),0) q FROM inv_mappings`),
     S.one(`SELECT MAX(day) d, COUNT(*) c FROM sales_daily WHERE day >= ?`, addDays(S.salesToday(), -3)), S.setting("fifo_opening_days", 90),
     S.one(`SELECT COUNT(*) c, MAX(day) d, COALESCE(SUM(ship),0) s FROM ledger_daily`), S.one(`SELECT COUNT(*) c, COALESCE(SUM(qty),0) q FROM ledger_receipts`),
-    S.one(`SELECT COALESCE(SUM(qty),0) q FROM stock`), JSON.stringify(S.setting<any>("ledger_sync", null)?.next ?? null), JSON.stringify(S.setting("fifo_fba_stage", true)), S.one(`SELECT COUNT(*) c, COALESCE(SUM(units),0) u FROM fba_shipments`)].map((x) => JSON.stringify(x)).join("|");
+    S.one(`SELECT COALESCE(SUM(qty),0) q FROM stock`), JSON.stringify(S.setting<any>("ledger_sync", null)?.next ?? null), JSON.stringify(S.setting<boolean>("fifo_fba_stage_off", false)), S.one(`SELECT COUNT(*) c, COALESCE(SUM(units),0) u FROM fba_shipments`)].map((x) => JSON.stringify(x)).join("|");
   if (fifoCache && fifoCache.key === key && Date.now() - fifoCache.fifo.at < 30 * 60_000) return fifoCache.fifo;
   const today = S.salesToday();
   // ---- purchase layers (landed cost per received unit) ----
@@ -315,7 +315,7 @@ export function fifo(S: Store): Fifo {
   const start = S.one(`SELECT MIN(day) d FROM sales_daily WHERE units > 0`)?.d || today;
   // the FBA stage only once Amazon's ledger is loaded end to end (a half-loaded ledger would freeze SKU costs)
   const ls0 = S.setting<any>("ledger_sync", null);
-  const ledgerReady = (!!ls0 && !ls0.next && ls0.lastDaily > 0 || !!ls0?.daily) && S.setting("fifo_fba_stage", true) !== false; // can be switched off (setting fifo_fba_stage = false)
+  const ledgerReady = (!!ls0 && !ls0.next && ls0.lastDaily > 0 || !!ls0?.daily) && !S.setting<boolean>("fifo_fba_stage_off", false); // setting fifo_fba_stage_off = true switches it off
   const ledgerStart: string | null = ledgerReady ? S.one(`SELECT MIN(day) d FROM ledger_daily`)?.d || null : null;
   const cut = ledgerStart || "9999-12-31";
   for (const r of S.all(`SELECT day, sku, SUM(units) u FROM sales_daily WHERE units > 0 AND day < ? GROUP BY day, sku`, cut)) {
