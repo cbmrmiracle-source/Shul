@@ -286,7 +286,7 @@ export function fifo(S: Store): Fifo {
   const key = [S.one(`SELECT COUNT(*) c, COALESCE(MAX(id),0) m, COALESCE(SUM(received),0) r FROM po_items`), S.one(`SELECT COUNT(*) c, COALESCE(SUM(qty),0) q FROM inv_mappings`),
     S.one(`SELECT MAX(day) d, COUNT(*) c FROM sales_daily WHERE day >= ?`, addDays(S.salesToday(), -3)), S.setting("fifo_opening_days", 90),
     S.one(`SELECT COUNT(*) c, MAX(day) d, COALESCE(SUM(ship),0) s FROM ledger_daily`), S.one(`SELECT COUNT(*) c, COALESCE(SUM(qty),0) q FROM ledger_receipts`),
-    S.one(`SELECT COALESCE(SUM(qty),0) q FROM stock`), JSON.stringify(S.setting<any>("ledger_sync", null)?.next ?? null), S.one(`SELECT COUNT(*) c, COALESCE(SUM(units),0) u FROM fba_shipments`)].map((x) => JSON.stringify(x)).join("|");
+    S.one(`SELECT COALESCE(SUM(qty),0) q FROM stock`), JSON.stringify(S.setting<any>("ledger_sync", null)?.next ?? null), JSON.stringify(S.setting("fifo_fba_stage", true)), S.one(`SELECT COUNT(*) c, COALESCE(SUM(units),0) u FROM fba_shipments`)].map((x) => JSON.stringify(x)).join("|");
   if (fifoCache && fifoCache.key === key && Date.now() - fifoCache.fifo.at < 30 * 60_000) return fifoCache.fifo;
   const today = S.salesToday();
   // ---- purchase layers (landed cost per received unit) ----
@@ -315,7 +315,7 @@ export function fifo(S: Store): Fifo {
   const start = S.one(`SELECT MIN(day) d FROM sales_daily WHERE units > 0`)?.d || today;
   // the FBA stage only once Amazon's ledger is loaded end to end (a half-loaded ledger would freeze SKU costs)
   const ls0 = S.setting<any>("ledger_sync", null);
-  const ledgerReady = !!ls0 && !ls0.next && ls0.lastDaily > 0 || !!ls0?.daily;
+  const ledgerReady = (!!ls0 && !ls0.next && ls0.lastDaily > 0 || !!ls0?.daily) && S.setting("fifo_fba_stage", true) !== false; // can be switched off (setting fifo_fba_stage = false)
   const ledgerStart: string | null = ledgerReady ? S.one(`SELECT MIN(day) d FROM ledger_daily`)?.d || null : null;
   const cut = ledgerStart || "9999-12-31";
   for (const r of S.all(`SELECT day, sku, SUM(units) u FROM sales_daily WHERE units > 0 AND day < ? GROUP BY day, sku`, cut)) {
@@ -420,11 +420,14 @@ export function fifo(S: Store): Fifo {
   const fbmByDay = new Map<string, any[]>();
   if (fbm.size) for (const r of S.all(`SELECT day, sku, SUM(units) u FROM sales_daily WHERE units > 0 AND day >= ? GROUP BY day, sku`, ledgerStart))
     if (fbm.has(r.sku)) { if (!fbmByDay.has(r.day)) fbmByDay.set(r.day, []); fbmByDay.get(r.day)!.push(r); }
-  const opening = (ledByDay.get(ledgerStart) || []).filter((r) => r.start_bal > 0);
+  // opening: what Amazon held on the first ledger day. Amazon reports it as the starting balance, or (when the ledger
+  // starts) as "unknown events" on that day; units in transit between its warehouses arrive as transfers-in
+  const opening = (ledByDay.get(ledgerStart) || []).map((r) => ({ sku: r.sku, start_bal: (r.start_bal || 0) + Math.max(0, r.unk || 0) })).filter((r) => r.start_bal > 0);
+  for (const r of ledByDay.get(ledgerStart) || []) if ((r.unk || 0) > 0) r.unk = 0;
   const actual = new Map<number, number>(S.all(`SELECT product_id, SUM(qty) q FROM stock GROUP BY product_id`).map((r) => [r.product_id, r.q]));
 
   // ---- phase B: warehouse queue per product → FBA queue per SKU, day by day ----
-  const run = (trim: Map<number, number>) => {
+  const run = (trim: Map<number, number[]>) => { // trim: per product, units written off by each day (cumulative)
     const wq = new Map<number, Layer[]>([...pool].map(([k, v]) => [k, v.map((x) => ({ ...x }))]));
     const fut = new Map<number, Layer[]>([...future].map(([k, v]) => [k, v.map((x) => ({ ...x }))]));
     const fq = new Map<string, Layer[]>(), hist = new Map<string, Hist[]>(), skuDay = new Map<string, { days: string[]; costs: number[] }>();
@@ -434,7 +437,10 @@ export function fifo(S: Store): Fifo {
     const takeWh = (pid: number, units: number) => { // cost of `units` leaving the warehouse, oldest first
       const q = W(pid); let u = units, cost = 0;
       while (u > 1e-9 && q.length) { const t = Math.min(u, q[0].qty); cost += t * q[0].cost; last.set(pid, q[0].cost); u -= t; q[0].qty -= t; if (q[0].qty <= 1e-9) q.shift(); }
-      if (u > 1e-9) { const f = fut.get(pid) || []; cost += u * (f[0]?.cost ?? last.get(pid) ?? 0); miss.set(pid, (miss.get(pid) || 0) + u); }
+      // shipped before the system shows the next PO received: those are the next PO's units
+      const f = fut.get(pid) || [];
+      while (u > 1e-9 && f.length) { const t = Math.min(u, f[0].qty); cost += t * f[0].cost; last.set(pid, f[0].cost); u -= t; f[0].qty -= t; if (f[0].qty <= 1e-9) f.shift(); }
+      if (u > 1e-9) { cost += u * (last.get(pid) ?? 0); miss.set(pid, (miss.get(pid) || 0) + u); }
       return units ? cost / units : (q[0]?.cost ?? last.get(pid) ?? 0);
     };
     const costSku = (sku: string, units: number) => {
@@ -458,18 +464,19 @@ export function fifo(S: Store): Fifo {
     };
     const frontCost = (sku: string) => F(sku)[0]?.cost ?? lastSku.get(sku) ?? costSku(sku, 0)?.cost ?? null;
     const frontParts = (sku: string) => F(sku)[0]?.parts;
+    const transit = new Map<string, Layer[]>(); // units moving between Amazon warehouses keep their cost
     // opening: Amazon's balance on the first ledger day takes the oldest units of the pool
     for (const r of opening.sort((a, b) => a.sku.localeCompare(b.sku))) {
       const c = costSku(r.sku, r.start_bal); if (!c) continue;
       addLayer(r.sku, { qty: r.start_bal, cost: c.cost, parts: c.parts, day: ledgerStart, ref: "At Amazon when the ledger starts" });
     }
-    for (const [pid, n] of trim) { // stock the warehouse no longer has: drop the oldest units (now or arriving later)
-      let u = n;
-      for (const l of [...W(pid), ...(fut.get(pid) || [])]) { if (u <= 0) break; const t = Math.min(u, l.qty); l.qty -= t; u -= t; }
-      wq.set(pid, W(pid).filter((l) => l.qty > 1e-9)); fut.set(pid, (fut.get(pid) || []).filter((l) => l.qty > 1e-9));
-    }
-    for (let d = ledgerStart; d <= today; d = addDays(d, 1)) {
+    const bal = new Map<number, number[]>(); let di = 0;
+    for (let d = ledgerStart; d <= today; d = addDays(d, 1), di++) {
       for (const [pid, f] of fut) while (f.length && f[0].day <= d) W(pid).push(f.shift()!);
+      for (const [pid, cum] of trim) { // stock the warehouse no longer has: the oldest units, as early as the stock allows
+        let u = cum[di] - (di ? cum[di - 1] : 0); const q = W(pid);
+        while (u > 1e-9 && q.length) { const t = Math.min(u, q[0].qty); q[0].qty -= t; u -= t; if (q[0].qty <= 1e-9) q.shift(); }
+      }
       for (const [id, items] of shipsByDay.get(d) || []) for (const [sku, units] of items) shipCost.set(id + "|" + sku, costSku(sku, units));
       for (const r of fbmByDay.get(d) || []) { const c = costSku(r.sku, r.u); if (c) pushDay(skuDay, r.sku, d, c.cost); }
       const recs = recByDay.get(d) || [];
@@ -477,7 +484,7 @@ export function fifo(S: Store): Fifo {
       const skus = new Set([...rows.map((r) => r.sku), ...recs.map((r) => r.sku)]);
       for (const sku of skus) {
         if (!skuParts.get(sku)?.length) continue;
-        const row = rows.find((r) => r.sku === sku) || { rec: 0, ship: 0, ret: 0, vend: 0, found: 0, lost: 0, dmg: 0, disp: 0, other: 0, unk: 0 };
+        const row = rows.find((r) => r.sku === sku) || { rec: 0, ship: 0, ret: 0, vend: 0, xfer: 0, found: 0, lost: 0, dmg: 0, disp: 0, other: 0, unk: 0 };
         let recDetail = 0;
         for (const x of recs.filter((x) => x.sku === sku)) {
           recDetail += x.qty;
@@ -501,23 +508,41 @@ export function fifo(S: Store): Fifo {
         const lost = -((row.lost || 0) + (row.disp || 0) + (row.dmg || 0) + (row.found || 0)), other = -((row.other || 0) + (row.unk || 0));
         if (lost > 0) { const v = takeFba(sku, lost, d); losses.push({ day: d, sku, units: lost, value: v }); }
         else if (lost < 0) { const c = frontCost(sku); if (c !== null) { addLayer(sku, { qty: -lost, cost: c, parts: frontParts(sku), day: d, ref: "Found" }, true); losses.push({ day: d, sku, units: lost, value: lost * c }); } }
+        const xfer = row.xfer || 0;
+        if (xfer < 0) { // out to another Amazon warehouse: the oldest units travel
+          const q = F(sku), T = transit.get(sku) || []; let u = -xfer;
+          while (u > 1e-9 && q.length) { const t = Math.min(u, q[0].qty); T.push({ ...q[0], qty: t }); q[0].qty -= t; u -= t; if (q[0].qty <= 1e-9) q.shift(); }
+          transit.set(sku, T);
+        } else if (xfer > 0) { // arrives: from the units in transit, else (in transit when the ledger started) from the warehouse
+          const T = transit.get(sku) || [], back: Layer[] = []; let u = xfer;
+          while (u > 1e-9 && T.length) { const t = Math.min(u, T[0].qty); back.push({ ...T[0], qty: t }); T[0].qty -= t; u -= t; if (T[0].qty <= 1e-9) T.shift(); }
+          if (u > 1e-9 && d <= addDays(ledgerStart, 30)) { const c = costSku(sku, u); if (c) back.push({ qty: u, cost: c.cost, parts: c.parts, day: d, ref: "In transit when the ledger starts" }); }
+          const q = F(sku); for (let i = back.length - 1; i >= 0; i--) q.unshift(back[i]);
+        }
         if (other > 0) takeFba(sku, other, d);
         else if (other < 0) { const c = frontCost(sku); if (c !== null) addLayer(sku, { qty: -other, cost: c, parts: frontParts(sku), day: d, ref: "Other" }, true); }
         if (sold <= 0) { const c = frontCost(sku); if (c !== null) pushDay(skuDay, sku, d, c); }
       }
-      for (const [pid, q] of wq) { const c = q[0]?.cost ?? fut.get(pid)?.[0]?.cost; if (c !== undefined) pushDay(pDay, pid, d, c); }
+      for (const [pid, q] of wq) {
+        const c = q[0]?.cost ?? fut.get(pid)?.[0]?.cost; if (c !== undefined) pushDay(pDay, pid, d, c);
+        let b = bal.get(pid); if (!b) { b = new Array(di).fill(0); bal.set(pid, b); } b.push(q.reduce((a, x) => a + x.qty, 0));
+      }
     }
-    return { wq, fut, fq, hist, skuDay, losses, miss, pDay };
+    return { wq, fut, fq, hist, skuDay, losses, miss, pDay, bal, days: di };
   };
-  let R = run(new Map());
+  let R = run(new Map<number, number[]>());
   // true up: the warehouse can't hold more than you really have — the extra is the oldest units (lost, written off, unmapped sales…)
-  const trimmed = new Map<number, number>();
+  // written off as early as possible without ever leaving the warehouse short: by each day, at most the lowest stock from then on
+  const trimmed = new Map<number, number>(), sched = new Map<number, number[]>();
   for (const [pid, q] of R.wq) {
     if (!actual.has(pid)) continue;
     const left = q.reduce((a, x) => a + x.qty, 0), extra = left - Math.max(0, actual.get(pid) || 0);
-    if (extra > 0.5) trimmed.set(pid, Math.round(extra));
+    if (extra <= 0.5) continue;
+    const b = R.bal.get(pid) || [], cum = new Array(R.days).fill(0); let m = Infinity;
+    for (let i = R.days - 1; i >= 0; i--) { m = Math.min(m, b[i] ?? 0); cum[i] = Math.min(extra, m); }
+    trimmed.set(pid, Math.round(extra)); sched.set(pid, cum);
   }
-  if (trimmed.size) R = run(trimmed);
+  if (sched.size) R = run(sched);
   // product day costs: the pool before the ledger, the warehouse's next unit after
   for (const [pid, o] of R.pDay) {
     const pre = dayCost.get(pid) || { days: [], costs: [] };
